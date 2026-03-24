@@ -16,6 +16,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./adapters/webpage-narration": "./src/adapters/webpage-narration/index.ts",
     "./components": "./src/components/index.ts",
     "./components/scenes": "./src/components/scenes/index.ts",
     "./components/scenes/Live2D.vue": "./src/components/scenes/Live2D.vue",
@@ -32,7 +33,9 @@
     "./utils/opfs-loader": "./src/utils/opfs-loader.ts"
   },
   "scripts": {
-    "typecheck": "vue-tsc --noEmit"
+    "typecheck": "vue-tsc --noEmit",
+    "test": "vitest",
+    "test:run": "vitest run"
   },
   "dependencies": {
     "@lemonneko/crop-empty-pixels": "0.1.1",
@@ -65,6 +68,7 @@
   "devDependencies": {
     "@types/culori": "^4.0.1",
     "@types/three": "^0.183.1",
+    "vitest": "^3.0.0",
     "vue-tsc": "^3.2.5"
   }
 }
