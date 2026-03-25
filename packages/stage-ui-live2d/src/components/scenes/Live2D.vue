@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { Live2DControlIntent } from '../../adapters/webpage-narration/live2d-control-intent'
+
 import { Screen } from '@proj-airi/ui'
 import { storeToRefs } from 'pinia'
 import { ref, watch } from 'vue'
@@ -27,6 +29,15 @@ withDefaults(defineProps<{
   live2dForceAutoBlinkEnabled?: boolean
   live2dShadowEnabled?: boolean
   live2dMaxFps?: number
+  /**
+   * Enables webpage narration behavior for this scene instance.
+   * Defaults to false so existing callers remain unchanged.
+   */
+  webpageNarrationEnabled?: boolean
+  /**
+   * Optional narration intent passed through to Live2DModel.
+   */
+  webpageNarrationIntent?: Live2DControlIntent
 }>(), {
   paused: false,
   focusAt: () => ({ x: 0, y: 0 }),
@@ -39,6 +50,7 @@ withDefaults(defineProps<{
   live2dForceAutoBlinkEnabled: false,
   live2dShadowEnabled: true,
   live2dMaxFps: 0,
+  webpageNarrationEnabled: false,
 })
 
 const componentState = defineModel<'pending' | 'loading' | 'mounted'>('state', { default: 'pending' })
@@ -95,6 +107,8 @@ defineExpose({
         :live2d-auto-blink-enabled="live2dAutoBlinkEnabled"
         :live2d-force-auto-blink-enabled="live2dForceAutoBlinkEnabled"
         :live2d-shadow-enabled="live2dShadowEnabled"
+        :webpage-narration-enabled="webpageNarrationEnabled"
+        :webpage-narration-intent="webpageNarrationIntent"
       />
     </Live2DCanvas>
   </Screen>

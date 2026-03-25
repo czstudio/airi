@@ -42,7 +42,16 @@ const props = withDefaults(defineProps<{
   xOffset?: number | string
   yOffset?: number | string
   scale?: number
-}>(), { paused: false, scale: 1 })
+  /**
+   * Enables webpage narration behavior for this stage instance.
+   * Defaults to false so existing callers remain unchanged.
+   */
+  webpageNarrationEnabled?: boolean
+  /**
+   * Optional Live2D narration intent passed through to the Live2D model.
+   */
+  webpageNarrationIntent?: import('@proj-airi/stage-ui-live2d/adapters/webpage-narration').Live2DControlIntent
+}>(), { paused: false, scale: 1, webpageNarrationEnabled: false })
 
 const componentState = defineModel<'pending' | 'loading' | 'mounted'>('state', { default: 'pending' })
 
@@ -584,6 +593,8 @@ defineExpose({
         :live2d-force-auto-blink-enabled="live2dForceAutoBlinkEnabled"
         :live2d-shadow-enabled="live2dShadowEnabled"
         :live2d-max-fps="live2dMaxFps"
+        :webpage-narration-enabled="webpageNarrationEnabled"
+        :webpage-narration-intent="webpageNarrationIntent"
       />
       <ThreeScene
         v-if="stageModelRenderer === 'vrm' && showStage"

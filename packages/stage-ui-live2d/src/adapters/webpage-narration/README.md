@@ -371,13 +371,13 @@ export const NARRATION_INTEGRATION_ENABLED = false
 // webpageNarrationIntent?: Live2DControlIntent
 ```
 
-The prop accepts a `Live2DControlIntent` object. When `NARRATION_INTEGRATION_ENABLED` is `false` (default), passing this prop has zero effect.
+The prop accepts a `Live2DControlIntent` object. By default the seam is disabled, but callers can now enable it per instance with `webpageNarrationEnabled` (flowing through `Stage.vue` -> `Live2D.vue` -> `Model.vue`) without changing global behavior.
 
 **Default behavior (unchanged):** callers that don't pass this prop are completely unaffected.
 
 ### How the Seam Applies an Intent
 
-When both `NARRATION_INTEGRATION_ENABLED = true` **AND** a caller passes `webpageNarrationIntent`, the following sequence runs:
+When the seam is enabled (either globally or per instance via `webpageNarrationEnabled`) **and** a caller passes `webpageNarrationIntent`, the following sequence runs:
 
 ```text
 applyNarrationIntent(intent)
@@ -390,15 +390,16 @@ applyNarrationIntent(intent)
 
 ### How to Enable (for Development)
 
-**Step 1 — Set the flag to `true`:**
+**Step 1 — Enable the seam for one instance:**
 
-```ts
-// Local development only: edit
-// packages/stage-ui-live2d/src/config/narration-adapter.ts
-export const NARRATION_INTEGRATION_ENABLED = true
+```vue
+<WidgetStage
+  :webpage-narration-enabled="true"
+  :webpage-narration-intent="intent"
+/>
 ```
 
-**Step 2 — Pass an intent to Model.vue:**
+**Step 2 — Build an intent:**
 
 ```ts
 import { mapNarrationPlanToLive2DIntent } from '@proj-airi/stage-ui-live2d/adapters/webpage-narration'
@@ -409,7 +410,7 @@ const intent = mapNarrationPlanToLive2DIntent({
   mouthOpen: 0.5,
 })
 
-// In your component template, pass the intent as a prop to Model.vue
+// The prop can now flow through Stage.vue -> Live2D.vue -> Model.vue
 ```
 
 ### What Is NOT Yet Wired (TODOs)
@@ -421,4 +422,4 @@ const intent = mapNarrationPlanToLive2DIntent({
 
 ### Reverting
 
-Set `NARRATION_INTEGRATION_ENABLED = false` — the seam becomes completely inert, no store writes, no model mutations, no side effects. Revert the flag to return to the dormant state.
+Set `NARRATION_INTEGRATION_ENABLED = false` and stop passing `webpageNarrationEnabled` — the seam becomes completely inert, with no store writes, no model mutations, and no side effects.

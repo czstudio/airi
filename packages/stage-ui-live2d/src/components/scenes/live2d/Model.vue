@@ -55,10 +55,12 @@ const props = withDefaults(defineProps<{
   live2dForceAutoBlinkEnabled?: boolean
   live2dShadowEnabled?: boolean
   /**
-   * Dormant seam for webpage narration adapter integration.
-   * When `NARRATION_INTEGRATION_ENABLED` is `true` and this prop is supplied,
-   * the intent is applied to motion, parameters, and lipsync override.
-   * When the flag is `false` (default), this prop is accepted but ignored.
+   * Enables the webpage narration integration seam for this model instance.
+   * Defaults to false so existing callers remain unchanged.
+   */
+  webpageNarrationEnabled?: boolean
+  /**
+   * Optional narration intent applied when webpage narration is enabled.
    */
   webpageNarrationIntent?: Live2DControlIntent
 }>(), {
@@ -73,6 +75,7 @@ const props = withDefaults(defineProps<{
   live2dAutoBlinkEnabled: true,
   live2dForceAutoBlinkEnabled: false,
   live2dShadowEnabled: true,
+  webpageNarrationEnabled: false,
 })
 
 const emits = defineEmits<{
@@ -118,9 +121,11 @@ const initialModelHeight = ref<number>(0)
 const mouthOpenSize = computed(() => Math.max(0, Math.min(100, props.mouthOpenSize)))
 const lastUpdateTime = ref(0)
 
+const narrationIntegrationEnabled = computed(() => props.webpageNarrationEnabled || NARRATION_INTEGRATION_ENABLED)
+
 // ---------------------------------------------------------------------------
 // Webpage Narration Adapter — dormant integration seam
-// All of this is conditional on NARRATION_INTEGRATION_ENABLED which defaults
+// All of this is conditional on narrationIntegrationEnabled which defaults
 // to false; existing callers that don't pass webpageNarrationIntent are unaffected.
 // ---------------------------------------------------------------------------
 
@@ -217,12 +222,12 @@ const {
 
 /**
  * Applies a Live2DControlIntent to the live2d store and model.
- * Only active when NARRATION_INTEGRATION_ENABLED is true.
+ * Only active when webpage narration is enabled for this instance.
  * Micro-trigger runtime (microTriggerIntents) is NOT yet wired — see README.md TODO.
  */
 function applyNarrationIntent(intent: Live2DControlIntent) {
   // Guard: bail if integration is disabled (default)
-  if (!NARRATION_INTEGRATION_ENABLED)
+  if (!narrationIntegrationEnabled.value)
     return
 
   // 1. Motion target → store currentMotion → triggers existing setMotion watcher
@@ -575,12 +580,12 @@ watch(paused, value => value ? pixiApp.value?.stop() : pixiApp.value?.start())
 
 // ---------------------------------------------------------------------------
 // Webpage Narration Adapter — dormant intent watcher
-// This watcher is completely dormant unless NARRATION_INTEGRATION_ENABLED is
+// This watcher is completely dormant unless narrationIntegrationEnabled is
 // true AND a caller passes a non-undefined webpageNarrationIntent prop.
 // Existing callers that don't pass this prop are unaffected.
 // ---------------------------------------------------------------------------
 watch(() => props.webpageNarrationIntent, (intent) => {
-  if (!NARRATION_INTEGRATION_ENABLED)
+  if (!narrationIntegrationEnabled.value)
     return
   if (!intent)
     return

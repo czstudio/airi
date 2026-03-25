@@ -25,6 +25,8 @@
  * ## What Is Gated
  *
  * When `true`, Model.vue begins watching the `webpageNarrationIntent` prop.
+ * A caller can also enable the seam per instance via the optional
+ * `webpageNarrationEnabled` prop that now flows through Stage.vue -> Live2D.vue -> Model.vue.
  * When an intent is supplied via that prop, the following are applied:
  *
  * | Intent field     | Runtime action                                           |
