@@ -427,7 +427,14 @@ async function speakWithBrowserFallback(text: string) {
 }
 
 async function startNarration() {
-  const provider = await providersStore.getProviderInstance(activeChatProvider.value)
+  let provider: Awaited<ReturnType<typeof providersStore.getProviderInstance>> | undefined
+
+  try {
+    provider = await providersStore.getProviderInstance(activeChatProvider.value)
+  }
+  catch (error) {
+    console.warn('[narration] provider lookup failed, falling back to browser speech', error)
+  }
 
   const source = contentForNarration.value
   if (!source.text.trim()) {
@@ -439,14 +446,8 @@ async function startNarration() {
   if (!provider || !activeChatModel.value) {
     narrationState.value = 'presenting'
     assistantTranscript.value = buildLocalNarrationScript(source)
-    statusMessage.value = '未检测到 AI Provider，改用浏览器语音做本地讲解演示。'
+    statusMessage.value = '未检测到可用 AI Provider，改用浏览器语音做本地讲解演示。'
     await speakWithBrowserFallback(assistantTranscript.value)
-    return
-  }
-
-  if (!source.text.trim()) {
-    narrationState.value = 'error'
-    statusMessage.value = '没有可讲解的网页内容。'
     return
   }
 
@@ -571,8 +572,13 @@ onUnmounted(() => {
               右侧悬浮 AIRI，可拖动位置；加载网页正文后，点击开始讲解。
             </div>
           </div>
-          <div rounded-full bg="neutral-800" px-3 py-1 text="xs neutral-300">
-            {{ stateLabel }}
+          <div flex items-center gap-2>
+            <a href="/narration-vertical" rounded-full bg="sky-600/20" px-3 py-1 text="xs sky-300 hover:sky-200">
+              9:16 竖屏版
+            </a>
+            <div rounded-full bg="neutral-800" px-3 py-1 text="xs neutral-300">
+              {{ stateLabel }}
+            </div>
           </div>
         </div>
 
