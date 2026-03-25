@@ -78,6 +78,41 @@
 import type { ParameterPatches } from './live2d-control-intent'
 
 // ---------------------------------------------------------------------------
+// Mapping tables
+// ---------------------------------------------------------------------------
+
+/** Canonical forward mapping table. */
+const FRIENDLY_TO_CUBISM_ID_MAP: ReadonlyMap<string, string> = new Map([
+  ['angleX', 'ParamAngleX'],
+  ['angleY', 'ParamAngleY'],
+  ['angleZ', 'ParamAngleZ'],
+  ['leftEyeOpen', 'ParamEyeLOpen'],
+  ['rightEyeOpen', 'ParamEyeROpen'],
+  ['leftEyeSmile', 'ParamEyeLSmile'],
+  ['rightEyeSmile', 'ParamEyeRSmile'],
+  ['leftEyebrowLR', 'ParamBrowLX'],
+  ['rightEyebrowLR', 'ParamBrowRX'],
+  ['leftEyebrowY', 'ParamBrowLY'],
+  ['rightEyebrowY', 'ParamBrowRY'],
+  ['leftEyebrowAngle', 'ParamBrowLAngle'],
+  ['rightEyebrowAngle', 'ParamBrowRAngle'],
+  ['leftEyebrowForm', 'ParamBrowLForm'],
+  ['rightEyebrowForm', 'ParamBrowRForm'],
+  ['mouthOpen', 'ParamMouthOpenY'],
+  ['mouthForm', 'ParamMouthForm'],
+  ['cheek', 'ParamCheek'],
+  ['bodyAngleX', 'ParamBodyAngleX'],
+  ['bodyAngleY', 'ParamBodyAngleY'],
+  ['bodyAngleZ', 'ParamBodyAngleZ'],
+  ['breath', 'ParamBreath'],
+])
+
+/** Reverse mapping derived from the forward map. */
+const CUBISM_TO_FRIENDLY_MAP: ReadonlyMap<string, string> = new Map(
+  Array.from(FRIENDLY_TO_CUBISM_ID_MAP.entries()).map(([friendly, cubism]) => [cubism, friendly]),
+)
+
+// ---------------------------------------------------------------------------
 // Forward mapping: friendly name -> Cubism ID
 // ---------------------------------------------------------------------------
 
@@ -135,41 +170,6 @@ export function toFriendlyParameterPatch(patches: Record<string, number>): Param
   }
   return result
 }
-
-// ---------------------------------------------------------------------------
-// Mapping tables
-// ---------------------------------------------------------------------------
-
-/** Canonical forward mapping table. */
-const FRIENDLY_TO_CUBISM_ID_MAP: ReadonlyMap<string, string> = new Map([
-  ['angleX', 'ParamAngleX'],
-  ['angleY', 'ParamAngleY'],
-  ['angleZ', 'ParamAngleZ'],
-  ['leftEyeOpen', 'ParamEyeLOpen'],
-  ['rightEyeOpen', 'ParamEyeROpen'],
-  ['leftEyeSmile', 'ParamEyeLSmile'],
-  ['rightEyeSmile', 'ParamEyeRSmile'],
-  ['leftEyebrowLR', 'ParamBrowLX'],
-  ['rightEyebrowLR', 'ParamBrowRX'],
-  ['leftEyebrowY', 'ParamBrowLY'],
-  ['rightEyebrowY', 'ParamBrowRY'],
-  ['leftEyebrowAngle', 'ParamBrowLAngle'],
-  ['rightEyebrowAngle', 'ParamBrowRAngle'],
-  ['leftEyebrowForm', 'ParamBrowLForm'],
-  ['rightEyebrowForm', 'ParamBrowRForm'],
-  ['mouthOpen', 'ParamMouthOpenY'],
-  ['mouthForm', 'ParamMouthForm'],
-  ['cheek', 'ParamCheek'],
-  ['bodyAngleX', 'ParamBodyAngleX'],
-  ['bodyAngleY', 'ParamBodyAngleY'],
-  ['bodyAngleZ', 'ParamBodyAngleZ'],
-  ['breath', 'ParamBreath'],
-])
-
-/** Reverse mapping derived from the forward map. */
-const CUBISM_TO_FRIENDLY_MAP: ReadonlyMap<string, string> = new Map(
-  Array.from(FRIENDLY_TO_CUBISM_ID_MAP.entries()).map(([friendly, cubism]) => [cubism, friendly]),
-)
 
 // ---------------------------------------------------------------------------
 // Bulk conversion helpers

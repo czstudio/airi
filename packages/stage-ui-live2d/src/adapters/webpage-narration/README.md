@@ -130,8 +130,10 @@ function applyNarrationIntent(intent: Live2DControlIntent) {
   if (override) {
     mouthOpenSize.value = override.value // override the lipsync computed
     // Schedule deactivation on duration expiry
-    if (isFinite(intent.timing.duration)) {
-      setTimeout(() => { override.active.value = false }, intent.timing.duration)
+    if (Number.isFinite(intent.timing.duration)) {
+      setTimeout(() => {
+        override.active.value = false
+      }, intent.timing.duration)
     }
   }
 }
