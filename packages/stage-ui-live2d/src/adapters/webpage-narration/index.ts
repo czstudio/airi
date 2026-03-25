@@ -97,6 +97,46 @@ export {
   summarizeIntent,
 } from './mapper'
 
+// Re-export micro-trigger-timeline helpers
+export {
+  allTriggeredParamIds,
+  computeIntentTimeline,
+  computeSingleTriggerState,
+  computeTimelineState,
+} from './micro-trigger-timeline'
+
+export type {
+  ActiveDelta,
+  MicroTriggerTimelineState,
+  TimelineParameterState,
+} from './micro-trigger-timeline'
+
+// Re-export parameter-id helpers (friendly <-> Cubism ID translation)
+export {
+  allCubismIds,
+  allFriendlyNames,
+  isCubismId,
+  isFriendlyName,
+  toCubismId,
+  toCubismParameterPatch,
+  toFriendlyName,
+  toFriendlyParameterPatch,
+} from './parameter-id'
+// Re-export store-bridge helpers
+export {
+  summarizeStoreBridge,
+  toCubismParameterPatch as toCubismParameterPatchFromIntent,
+  toCubismParameterPatchFromPatches,
+  toMouthOverride,
+  toStoreMotionPatch,
+  toStoreParameterPatch,
+} from './store-bridge'
+
+export type {
+  MouthOverrideMetadata,
+  StoreModelParameters,
+  StoreMotionState,
+} from './store-bridge'
 // Re-export types
 export type {
   MicroTrigger,

@@ -81,7 +81,133 @@ Each `microTrigger` type includes concrete `parameterDeltas` describing what Liv
 
 Timing (`delay`, `duration`) is carried through `MicroTriggerIntent.timing` and scaled by `intensity`.
 
-## Future Hookup Points
+## Future Hookup Points & Guarded Integration Sequence
+
+The adapter is fully isolated and dormant in this milestone. The following describes exactly where and how it would be wired in a future guarded integration PR.
+
+### Guarded Integration Principles
+
+1. **All integration code is conditional** — guard behind a feature flag (e.g., `window.__AIRI_WEBPAGE_NARRATION__` or a store setting)
+2. **No store imports in the adapter** — the bridge uses only structural types; store is only touched at the integration site
+3. **No removal of existing behavior** — the integration should be additive and reversible
+4. **Test the bridge in isolation first** — all new modules have unit tests; integration tests come in the next milestone
+
+### Suggested Integration Sequence
+
+#### Phase 1: Motion & Parameters (store-bridge)
+
+In `Model.vue` or a composable that owns the Live2D model lifecycle:
+
+```ts
+// Guard — only activate when the feature flag is set
+const narrationEnabled = computed(() => window.__AIRI_WEBPAGE_NARRATION__ === true)
+
+// When a new intent arrives:
+function applyNarrationIntent(intent: Live2DControlIntent) {
+  if (!narrationEnabled.value)
+    return
+
+  // 1. Motion target
+  const motion = toStoreMotionPatch(intent)
+  if (motion) {
+    currentMotion.value = motion // → triggers setMotion() in existing watcher
+  }
+
+  // 2. Parameter patches (store — persists, used as base for runtime)
+  const paramPatch = toStoreParameterPatch(intent)
+  if (Object.keys(paramPatch).length > 0) {
+    Object.assign(modelParameters, paramPatch)
+  }
+
+  // 3. Parameter patches (runtime — apply immediately to the model)
+  const cubismPatch = toCubismParameterPatch(intent)
+  for (const [paramId, value] of Object.entries(cubismPatch)) {
+    model.setParameterValueById(paramId, value)
+  }
+
+  // 4. Mouth/lipsync override
+  const override = toMouthOverride(intent)
+  if (override) {
+    mouthOpenSize.value = override.value // override the lipsync computed
+    // Schedule deactivation on duration expiry
+    if (isFinite(intent.timing.duration)) {
+      setTimeout(() => { override.active.value = false }, intent.timing.duration)
+    }
+  }
+}
+```
+
+#### Phase 2: Micro-Trigger Timeline (motion-manager plugin)
+
+Register a `MotionManagerPlugin` that consumes `computeIntentTimeline`:
+
+```ts
+// In Model.vue setup:
+const microTriggerPlugin: MotionManagerPlugin = (ctx) => {
+  if (!narrationEnabled.value)
+    return
+
+  // Get the current active intent from a shared ref set by Phase 1
+  const intent = currentNarrationIntent.value
+  if (!intent || intent.microTriggerIntents.length === 0)
+    return
+
+  // Collect baseline values for triggered params
+  const baselineValues: Record<string, number> = {}
+  for (const paramId of allTriggeredParamIds(intent.microTriggerIntents)) {
+    baselineValues[paramId] = ctx.model.getParameterValueById(paramId) as number
+  }
+
+  // Compute timeline state at current elapsed time
+  const elapsedMs = Date.now() - narrationIntentStartTime.value
+  const state = computeIntentTimeline(intent, elapsedMs, baselineValues)
+
+  // Apply active deltas
+  for (const delta of state.activeDeltas) {
+    ctx.model.setParameterValueById(delta.paramId, delta.currentValue)
+  }
+
+  ctx.markHandled()
+}
+
+// Register as pre-plugin so it runs before beat-sync / idle-eye-focus
+motionManagerUpdate.register(microTriggerPlugin, 'pre')
+```
+
+### Exact Hook Points by File
+
+#### Model.vue
+
+| What | Where | How |
+|---|---|---|
+| `currentMotion` watcher | existing watcher on `currentMotion` | add `if (narrationEnabled) applyNarrationIntent(intent)` |
+| `modelParameters` assignment | existing parameter watcher | add `Object.assign(modelParameters, paramPatch)` |
+| Lipsync override | `mouthOpenSize` computed | guard with `override.active.value` ref |
+| motion-manager plugin registration | `onMounted` / setup | `motionManagerUpdate.register(microTriggerPlugin, 'pre')` |
+
+#### motion-manager.ts
+
+| What | Where | How |
+|---|---|---|
+| MicroTrigger timeline plugin | New plugin function | `computeIntentTimeline(intent, elapsed, baselines)` + `setParameterValueById` loop |
+
+#### Stage.vue
+
+| What | Where | How |
+|---|---|---|
+| Token-to-plan conversion | `playSpecialToken` or emotion queue handler | `const plan = convertEmotionTokenToPlan(token)` then call `applyNarrationIntent(mapNarrationPlanToLive2DIntent(plan))` |
+
+### Reverting the Integration
+
+Because all integration is guarded:
+- Remove the feature flag → system returns to existing behavior
+- No store schema changes
+- No changes to existing motion/parameter flow
+- All adapter modules remain testable and re-usable
+
+---
+
+## Future Hookup Points (Original)
 
 The adapter intent is designed to be consumed by three distinct runtime systems:
 
@@ -159,9 +285,55 @@ WebpageNarrationPlan
         v
 Live2DControlIntent
         |
-        +-- motionTarget      --> Model.vue setMotion()
-        +-- parameterPatches --> live2d store modelParameters
-        +-- mouthOpen         --> lipsync loop (mouthOpenSize)
-        +-- microTriggerIntents --> motion-manager plugin
+        +-- motionTarget      --> store-bridge.ts --> live2d store currentMotion
+        +-- parameterPatches --> store-bridge.ts --> live2d store modelParameters
+        +-- mouthOpen         --> store-bridge.ts --> lipsync loop (mouthOpenSize)
+        +-- microTriggerIntents --> micro-trigger-timeline.ts --> motion-manager plugin
         +-- timing            --> transition/easing controller
 ```
+
+## New Bridge & Timeline Modules (Milestone 2)
+
+### parameter-id.ts — Friendly <-> Cubism ID Translation
+
+Sits at the **store / runtime boundary**. The `live2d` store's `modelParameters` uses **friendly names** (`leftEyeOpen`, `angleX`, `mouthOpen`), while the Live2D model uses **raw Cubism IDs** (`ParamEyeLOpen`, `ParamAngleX`, `ParamMouthOpenY`). This module translates between them bidirectionally.
+
+Key functions:
+- `toCubismId(friendlyName)` → `'ParamEyeLOpen'`
+- `toCubismParameterPatch(patches)` → `{ ParamEyeLOpen: 0.5, ... }`
+- `toFriendlyName(cubismId)` → `'leftEyeOpen'`
+- `isFriendlyName(key)` / `isCubismId(key)` — guards for validation
+
+Known mappings (see `parameter-id.ts` for full table):
+
+| Friendly | Cubism ID |
+|---|---|
+| `angleX` | `ParamAngleX` |
+| `leftEyeOpen` | `ParamEyeLOpen` |
+| `mouthOpen` | `ParamMouthOpenY` |
+| `cheek` | `ParamCheek` |
+| `breath` | `ParamBreath` |
+| `bodyAngleX` | `ParamBodyAngleX` |
+| `leftEyebrowLR` | `ParamBrowLX` |
+
+### store-bridge.ts — Intent -> Store Shape Conversion
+
+Converts a `Live2DControlIntent` into the exact shapes expected by the live2d store fields, **without importing any store code** (pure structural types only).
+
+Key functions:
+- `toStoreMotionPatch(intent)` → `{ group: string, index?: number } | null` → `currentMotion.value`
+- `toStoreParameterPatch(intent)` → friendly-keyed `Record<string, number>` → `Object.assign(modelParameters, patch)`
+- `toCubismParameterPatch(intent)` → raw Cubism ID patch for `model.setParameterValueById()`
+- `toMouthOverride(intent)` → `{ value: number, active: { value: boolean } } | null` → lipsync override
+- `summarizeStoreBridge(intent)` → debug string
+
+### micro-trigger-timeline.ts — Elapsed-Time Simulation
+
+Pure timeline engine for `MicroTriggerIntent[]`. Given elapsed time since plan activation, returns the interpolated parameter values at that moment — suitable for driving a motion-manager plugin.
+
+Key functions:
+- `computeTimelineState(intents, elapsedMs, baselineValues)` → `{ triggerStates, activeDeltas }`
+- `computeIntentTimeline(intent, elapsedMs, baselineValues)` — convenience wrapper
+- `allTriggeredParamIds(intents)` → all `paramId[]` affected by the triggers
+
+Output `activeDeltas[]` is a flat list of `{ paramId, triggerType, currentValue, targetValue, progress, intensity }` ready to be applied via `model.setParameterValueById()`.
