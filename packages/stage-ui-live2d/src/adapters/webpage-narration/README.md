@@ -339,3 +339,89 @@ Key functions:
 - `allTriggeredParamIds(intents)` → all `paramId[]` affected by the triggers
 
 Output `activeDeltas[]` is a flat list of `{ paramId, triggerType, currentValue, targetValue, progress, intensity }` ready to be applied via `model.setParameterValueById()`.
+
+---
+
+## Model.vue Integration Seam (Milestone 3)
+
+A **fully guarded, dormant integration seam** was added to `Model.vue` in this milestone. It demonstrates exactly how the adapter would be consumed — but remains completely OFF by default.
+
+### Files Changed
+
+| File | Role |
+|---|---|
+| `src/config/narration-adapter.ts` | Master kill-switch: `NARRATION_INTEGRATION_ENABLED = false` |
+| `src/components/scenes/live2d/Model.vue` | Accepts `webpageNarrationIntent?` prop + guarded `applyNarrationIntent()` |
+| `src/config/narration-adapter.test.ts` | Tests the guard flag defaults to `false` |
+
+### Guard Mechanism
+
+The master flag lives in `src/config/narration-adapter.ts`:
+
+```ts
+export const NARRATION_INTEGRATION_ENABLED = false
+```
+
+### Dormant Prop: `webpageNarrationIntent`
+
+`Model.vue` now accepts an optional prop:
+
+```text
+// TypeScript prop definition (shown for reference only):
+// webpageNarrationIntent?: Live2DControlIntent
+```
+
+The prop accepts a `Live2DControlIntent` object. When `NARRATION_INTEGRATION_ENABLED` is `false` (default), passing this prop has zero effect.
+
+**Default behavior (unchanged):** callers that don't pass this prop are completely unaffected.
+
+### How the Seam Applies an Intent
+
+When both `NARRATION_INTEGRATION_ENABLED = true` **AND** a caller passes `webpageNarrationIntent`, the following sequence runs:
+
+```text
+applyNarrationIntent(intent)
+  [1] motionTarget      -> live2dStore.currentMotion   -> triggers setMotion() watcher
+  [2] parameterPatches  -> live2dStore.modelParameters -> triggers per-param watchers
+  [3] cubism-ID patches -> model.setParameterValueById() (immediate, all params at once)
+  [4] mouthOpen         -> narrationMouthOverrideActive + narrationMouthOverrideValue
+                             overrides lipsync loop in the mouthOpenSize watch
+```
+
+### How to Enable (for Development)
+
+**Step 1 — Set the flag to `true`:**
+
+```ts
+// In your feature-boot module, before mounting Stage/Model:
+import { NARRATION_INTEGRATION_ENABLED } from '@proj-airi/stage-ui-live2d/config/narration-adapter'
+// Mutate the exported const to activate the seam:
+;
+
+(NARRATION_INTEGRATION_ENABLED as boolean) = true
+```
+
+**Step 2 — Pass an intent to Model.vue:**
+
+```ts
+import { mapNarrationPlanToLive2DIntent } from '@proj-airi/stage-ui-live2d/adapters/webpage-narration'
+
+const intent = mapNarrationPlanToLive2DIntent({
+  facialPreset: 'happy',
+  motionPreset: 'Idle',
+  mouthOpen: 0.5,
+})
+
+// In your component template, pass the intent as a prop to Model.vue
+```
+
+### What Is NOT Yet Wired (TODOs)
+
+| Feature | Status | Notes |
+|---|---|---|
+| Motion + Parameters + Mouth override | ✅ DONE | Fully wired behind guard |
+| `microTriggerIntents` runtime | TODO | Requires motion-manager plugin registration; see Phase 2 in README |
+
+### Reverting
+
+Set `NARRATION_INTEGRATION_ENABLED = false` — the seam becomes completely inert, no store writes, no model mutations, no side effects. Revert the flag to return to the dormant state.

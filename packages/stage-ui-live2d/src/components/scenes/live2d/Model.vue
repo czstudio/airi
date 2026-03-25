@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Application } from '@pixi/app'
 
+import type { Live2DControlIntent } from '../../../adapters/webpage-narration/live2d-control-intent'
 import type { PixiLive2DInternalModel } from '../../../composables/live2d'
 
 import { listenBeatSyncBeatSignal } from '@proj-airi/stage-shared/beat-sync'
@@ -15,6 +16,12 @@ import { Live2DFactory, Live2DModel, MotionPriority } from 'pixi-live2d-display/
 import { computed, onMounted, onUnmounted, ref, shallowRef, toRef, watch } from 'vue'
 
 import {
+  toCubismParameterPatchFromPatches,
+  toMouthOverride,
+  toStoreMotionPatch,
+  toStoreParameterPatch,
+} from '../../../adapters/webpage-narration/store-bridge'
+import {
   createBeatSyncController,
 
   useLive2DMotionManagerUpdate,
@@ -23,6 +30,7 @@ import {
   useMotionUpdatePluginIdleDisable,
   useMotionUpdatePluginIdleFocus,
 } from '../../../composables/live2d'
+import { NARRATION_INTEGRATION_ENABLED } from '../../../config/narration-adapter'
 import { Emotion, EmotionNeutralMotionName } from '../../../constants/emotions'
 import { useLive2d } from '../../../stores/live2d'
 
@@ -46,6 +54,13 @@ const props = withDefaults(defineProps<{
   live2dAutoBlinkEnabled?: boolean
   live2dForceAutoBlinkEnabled?: boolean
   live2dShadowEnabled?: boolean
+  /**
+   * Dormant seam for webpage narration adapter integration.
+   * When `NARRATION_INTEGRATION_ENABLED` is `true` and this prop is supplied,
+   * the intent is applied to motion, parameters, and lipsync override.
+   * When the flag is `false` (default), this prop is accepted but ignored.
+   */
+  webpageNarrationIntent?: Live2DControlIntent
 }>(), {
   mouthOpenSize: 0,
   paused: false,
@@ -102,6 +117,21 @@ const initialModelWidth = ref<number>(0)
 const initialModelHeight = ref<number>(0)
 const mouthOpenSize = computed(() => Math.max(0, Math.min(100, props.mouthOpenSize)))
 const lastUpdateTime = ref(0)
+
+// ---------------------------------------------------------------------------
+// Webpage Narration Adapter — dormant integration seam
+// All of this is conditional on NARRATION_INTEGRATION_ENABLED which defaults
+// to false; existing callers that don't pass webpageNarrationIntent are unaffected.
+// ---------------------------------------------------------------------------
+
+/**
+ * Active flag for lipsync override from narration intent.
+ * When true, the mouthOpenSize watch applies narrationMouthOverrideValue
+ * instead of the lipsync-driven mouthOpenSize.
+ */
+const narrationMouthOverrideActive = ref(false)
+/** The resolved mouth-open value (0-1) to apply during override. */
+const narrationMouthOverrideValue = ref(0)
 
 const { isDark: dark } = useTheme()
 const breakpoints = useBreakpoints(breakpointsTailwind)
@@ -184,6 +214,53 @@ const {
   motionMap,
   modelParameters,
 } = storeToRefs(live2dStore)
+
+/**
+ * Applies a Live2DControlIntent to the live2d store and model.
+ * Only active when NARRATION_INTEGRATION_ENABLED is true.
+ * Micro-trigger runtime (microTriggerIntents) is NOT yet wired — see README.md TODO.
+ */
+function applyNarrationIntent(intent: Live2DControlIntent) {
+  // Guard: bail if integration is disabled (default)
+  if (!NARRATION_INTEGRATION_ENABLED)
+    return
+
+  // 1. Motion target → store currentMotion → triggers existing setMotion watcher
+  const motionPatch = toStoreMotionPatch(intent)
+  if (motionPatch) {
+    currentMotion.value = motionPatch
+  }
+
+  // 2. Parameter patches → store modelParameters → triggers existing per-param watchers
+  const storePatch = toStoreParameterPatch(intent)
+  if (Object.keys(storePatch).length > 0) {
+    Object.assign(modelParameters.value, storePatch)
+  }
+
+  // 3. Cubism-ID patches → direct runtime application (covers all params at once)
+  const cubismPatch = toCubismParameterPatchFromPatches(intent.parameterPatches)
+  if (Object.keys(cubismPatch).length > 0 && model.value) {
+    const coreModel = model.value.internalModel.coreModel
+    for (const [paramId, value] of Object.entries(cubismPatch)) {
+      coreModel.setParameterValueById(paramId, value)
+    }
+  }
+
+  // 4. Lipsync override → override the lipsync loop while active
+  const override = toMouthOverride(intent)
+  if (override) {
+    narrationMouthOverrideActive.value = true
+    narrationMouthOverrideValue.value = override.value
+
+    // Schedule deactivation when the intent's duration expires
+    if (Number.isFinite(intent.timing.duration)) {
+      setTimeout(() => {
+        narrationMouthOverrideActive.value = false
+        override.active.value = false
+      }, intent.timing.duration)
+    }
+  }
+}
 
 const themeColorsHue = toRef(() => props.themeColorsHue)
 const themeColorsHueDynamic = toRef(() => props.themeColorsHueDynamic)
@@ -488,9 +565,27 @@ watch([themeColorsHueDynamic, live2dShadowEnabled], ([dynamic, shadowEnabled]) =
   }
 }, { immediate: true })
 
-watch(mouthOpenSize, value => getCoreModel().setParameterValueById('ParamMouthOpenY', value))
+// When narration override is active, the lipsync-driven mouthOpenSize is suppressed.
+watch(mouthOpenSize, value => getCoreModel().setParameterValueById(
+  'ParamMouthOpenY',
+  narrationMouthOverrideActive.value ? narrationMouthOverrideValue.value : value,
+))
 watch(currentMotion, value => setMotion(value.group, value.index))
 watch(paused, value => value ? pixiApp.value?.stop() : pixiApp.value?.start())
+
+// ---------------------------------------------------------------------------
+// Webpage Narration Adapter — dormant intent watcher
+// This watcher is completely dormant unless NARRATION_INTEGRATION_ENABLED is
+// true AND a caller passes a non-undefined webpageNarrationIntent prop.
+// Existing callers that don't pass this prop are unaffected.
+// ---------------------------------------------------------------------------
+watch(() => props.webpageNarrationIntent, (intent) => {
+  if (!NARRATION_INTEGRATION_ENABLED)
+    return
+  if (!intent)
+    return
+  applyNarrationIntent(intent)
+})
 
 // Watch and apply model parameters
 watch(() => modelParameters.value.angleX, (value) => {
