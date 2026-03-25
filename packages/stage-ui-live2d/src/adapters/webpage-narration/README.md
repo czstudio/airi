@@ -393,12 +393,9 @@ applyNarrationIntent(intent)
 **Step 1 — Set the flag to `true`:**
 
 ```ts
-// In your feature-boot module, before mounting Stage/Model:
-import { NARRATION_INTEGRATION_ENABLED } from '@proj-airi/stage-ui-live2d/config/narration-adapter'
-// Mutate the exported const to activate the seam:
-;
-
-(NARRATION_INTEGRATION_ENABLED as boolean) = true
+// Local development only: edit
+// packages/stage-ui-live2d/src/config/narration-adapter.ts
+export const NARRATION_INTEGRATION_ENABLED = true
 ```
 
 **Step 2 — Pass an intent to Model.vue:**

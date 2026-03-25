@@ -12,15 +12,15 @@
  *
  * ## How to Enable
  *
- * ```ts
- * // In your integration entry point (e.g., main.ts, a feature-boot module):
- * import { NARRATION_INTEGRATION_ENABLED } from '@proj-airi/stage-ui-live2d/config/narration-adapter'
+ * For this milestone, the flag is intentionally a **source-level constant**.
+ * To activate the seam for local development, edit this file and change:
  *
- * // Set to true to activate the seam
- * ;(NARRATION_INTEGRATION_ENABLED as boolean) = true
+ * ```ts
+ * export const NARRATION_INTEGRATION_ENABLED = true
  * ```
  *
- * Or directly mutate the exported value before mounting Stage/Model components.
+ * This keeps the integration explicit and rollback-safe. A later PR can replace
+ * this with an injected runtime flag once the integration is production-ready.
  *
  * ## What Is Gated
  *
