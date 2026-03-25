@@ -52,6 +52,16 @@ const assistantTranscript = ref('')
 const extractionRunning = ref(false)
 const browserSpeechUtterance = ref<SpeechSynthesisUtterance>()
 const stageReady = ref(false)
+const stageFloatingRef = ref<HTMLDivElement>()
+
+const STAGE_POSITION_STORAGE_KEY = 'airi/narration-stage-position'
+const DEFAULT_STAGE_POSITION = { x: 0, y: 0 }
+const stagePosition = ref({ ...DEFAULT_STAGE_POSITION })
+const dragState = ref({
+  active: false,
+  pointerOffsetX: 0,
+  pointerOffsetY: 0,
+})
 
 const settingsStore = useSettings()
 const { stageModelRenderer, stageModelSelectedUrl } = storeToRefs(settingsStore)
@@ -220,6 +230,112 @@ function useSampleArticle() {
   narrationState.value = 'ready'
   statusMessage.value = '已切换到示例网页内容。点击「开始讲解」即可预览成品。'
 }
+
+function getStageViewportBounds() {
+  const element = stageFloatingRef.value
+  const width = element?.offsetWidth ?? 288
+  const height = element?.offsetHeight ?? 384
+  const maxX = Math.max(16, window.innerWidth - width - 16)
+  const maxY = Math.max(16, window.innerHeight - height - 16)
+
+  return {
+    width,
+    height,
+    minX: 16,
+    minY: 16,
+    maxX,
+    maxY,
+  }
+}
+
+function clampStagePosition(next: { x: number, y: number }) {
+  const bounds = getStageViewportBounds()
+
+  return {
+    x: Math.min(bounds.maxX, Math.max(bounds.minX, next.x)),
+    y: Math.min(bounds.maxY, Math.max(bounds.minY, next.y)),
+  }
+}
+
+function persistStagePosition() {
+  localStorage.setItem(STAGE_POSITION_STORAGE_KEY, JSON.stringify(stagePosition.value))
+}
+
+function setDefaultStagePosition() {
+  const bounds = getStageViewportBounds()
+  stagePosition.value = {
+    x: bounds.maxX,
+    y: bounds.maxY,
+  }
+}
+
+function restoreStagePosition() {
+  const saved = localStorage.getItem(STAGE_POSITION_STORAGE_KEY)
+  if (!saved) {
+    setDefaultStagePosition()
+    return
+  }
+
+  try {
+    const parsed = JSON.parse(saved) as Partial<{ x: number, y: number }>
+    if (typeof parsed.x !== 'number' || typeof parsed.y !== 'number') {
+      setDefaultStagePosition()
+      return
+    }
+
+    stagePosition.value = clampStagePosition({ x: parsed.x, y: parsed.y })
+  }
+  catch {
+    setDefaultStagePosition()
+  }
+}
+
+function resetStagePosition() {
+  setDefaultStagePosition()
+  persistStagePosition()
+}
+
+function syncStagePositionToViewport() {
+  stagePosition.value = clampStagePosition(stagePosition.value)
+}
+
+function stopDragging() {
+  if (!dragState.value.active)
+    return
+
+  dragState.value.active = false
+  persistStagePosition()
+}
+
+function handleStageDrag(event: MouseEvent) {
+  if (!dragState.value.active)
+    return
+
+  stagePosition.value = clampStagePosition({
+    x: event.clientX - dragState.value.pointerOffsetX,
+    y: event.clientY - dragState.value.pointerOffsetY,
+  })
+}
+
+function startDraggingStage(event: MouseEvent) {
+  if (event.button !== 0)
+    return
+
+  const bounds = stageFloatingRef.value?.getBoundingClientRect()
+  const left = bounds?.left ?? stagePosition.value.x
+  const top = bounds?.top ?? stagePosition.value.y
+
+  dragState.value = {
+    active: true,
+    pointerOffsetX: event.clientX - left,
+    pointerOffsetY: event.clientY - top,
+  }
+}
+
+const floatingStageStyle = computed(() => ({
+  left: `${stagePosition.value.x}px`,
+  top: `${stagePosition.value.y}px`,
+}))
 
 const contentForNarration = computed(() => {
   const manual = manualText.value.trim()
@@ -405,6 +521,15 @@ onMounted(async () => {
 
   stageReady.value = true
 
+  requestAnimationFrame(() => {
+    restoreStagePosition()
+  })
+
+  window.addEventListener('mousemove', handleStageDrag)
+  window.addEventListener('mouseup', stopDragging)
+  window.addEventListener('blur', stopDragging)
+  window.addEventListener('resize', syncStagePositionToViewport)
+
   stopAssistantMessageHook = chatStore.onAssistantMessage(async (_message, messageText) => {
     if (narrationState.value === 'presenting')
       assistantTranscript.value = messageText
@@ -423,6 +548,10 @@ onMounted(async () => {
 onUnmounted(() => {
   stopAssistantMessageHook?.()
   stopAssistantEndHook?.()
+  window.removeEventListener('mousemove', handleStageDrag)
+  window.removeEventListener('mouseup', stopDragging)
+  window.removeEventListener('blur', stopDragging)
+  window.removeEventListener('resize', syncStagePositionToViewport)
   window.speechSynthesis?.cancel()
 })
 </script>
@@ -439,7 +568,7 @@ onUnmounted(() => {
               AIRI 网页讲解 Demo
             </div>
             <div mt-1 text="sm neutral-400">
-              右下角固定 AIRI，加载网页正文后，点击开始讲解。
+              右侧悬浮 AIRI，可拖动位置；加载网页正文后，点击开始讲解。
             </div>
           </div>
           <div rounded-full bg="neutral-800" px-3 py-1 text="xs neutral-300">
@@ -540,20 +669,37 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div class="fixed bottom-4 right-4 z-50 h-[19rem] w-[14rem] md:h-[24rem] md:w-[18rem]">
-      <div rounded-3xl border="1 neutral-800" bg="neutral-950/35" p-2 shadow-2xl backdrop-blur-sm>
-        <WidgetStage
-          v-if="stageReady && stageModelSelectedUrl"
-          :paused="false"
-          :focus-at="{ x: cursor.x.value, y: cursor.y.value }"
-          x-offset="-12%"
-          y-offset="2%"
-          :scale="0.72"
-          :webpage-narration-enabled="true"
-          :webpage-narration-intent="webpageNarrationIntent"
-        />
-        <div v-else h-full flex items-center justify-center rounded-2xl bg="neutral-950/40" text="sm neutral-300">
-          正在加载 AIRI…
+    <div
+      ref="stageFloatingRef"
+      class="fixed z-50 h-[19rem] w-[14rem] select-none md:h-[24rem] md:w-[18rem]"
+      :style="floatingStageStyle"
+    >
+      <div h-full rounded-3xl border="1 neutral-800" bg="neutral-950/35" p-2 shadow-2xl backdrop-blur-sm>
+        <div
+          mb-2 flex items-center justify-between rounded-2xl bg="neutral-950/65" px-3 py-2 text="xs neutral-200"
+          cursor="grab active:grabbing"
+          @mousedown="startDraggingStage"
+        >
+          <span>AIRI 悬浮讲解</span>
+          <button rounded-full bg="neutral-800 hover:neutral-700" px-2 py-1 text="[11px]" @mousedown.stop @click="resetStagePosition">
+            复位
+          </button>
+        </div>
+
+        <div h="calc(100%-2.5rem)" overflow-hidden rounded-2xl>
+          <WidgetStage
+            v-if="stageReady && stageModelSelectedUrl"
+            :paused="false"
+            :focus-at="{ x: cursor.x.value, y: cursor.y.value }"
+            x-offset="-12%"
+            y-offset="2%"
+            :scale="0.72"
+            :webpage-narration-enabled="true"
+            :webpage-narration-intent="webpageNarrationIntent"
+          />
+          <div v-else h-full flex items-center justify-center rounded-2xl bg="neutral-950/40" text="sm neutral-300">
+            正在加载 AIRI…
+          </div>
         </div>
       </div>
     </div>
