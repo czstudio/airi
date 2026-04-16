@@ -21,6 +21,14 @@ type CaptionChannelEvent
     | { type: 'caption-assistant', text: string }
 const { data } = useBroadcastChannel<CaptionChannelEvent, CaptionChannelEvent>({ name: 'airi-caption-overlay' })
 
+// Broadcast channel to listen for TTS active state
+interface TtsActiveEvent {
+  type: 'tts-active'
+  active: boolean
+}
+const { data: ttsActiveData } = useBroadcastChannel<TtsActiveEvent, TtsActiveEvent>({ name: 'airi-tts-active' })
+const ttsActive = ref(false)
+
 const context = useElectronEventaContext()
 const getAttached = defineInvoke(context.value, captionGetIsFollowingWindow)
 
@@ -50,13 +58,22 @@ onMounted(async () => {
         assistantText.value = event.text
       }
     }, { immediate: true })
+
+    // Listen for TTS active state
+    watch(ttsActiveData, (event) => {
+      if (!event)
+        return
+      if (event.type === 'tts-active') {
+        ttsActive.value = event.active
+      }
+    }, { immediate: true })
   }
   catch {}
 })
 </script>
 
 <template>
-  <div class="pointer-events-none relative h-full w-full flex items-end justify-center">
+  <div v-show="!ttsActive" class="pointer-events-none relative h-full w-full flex items-end justify-center">
     <div
       :class="[
         shouldFadeOnCursorWithin ? 'op-0' : 'op-100',

@@ -32,6 +32,7 @@ const props = withDefaults(defineProps<{
 
   app?: Application
   mouthOpenSize?: number
+  mouthFormValue?: number
   width: number
   height: number
   paused?: boolean
@@ -48,6 +49,7 @@ const props = withDefaults(defineProps<{
   live2dShadowEnabled?: boolean
 }>(), {
   mouthOpenSize: 0,
+  mouthFormValue: undefined,
   paused: false,
   focusAt: () => ({ x: 0, y: 0 }),
   disableFocusAt: false,
@@ -101,6 +103,12 @@ const model = ref<Live2DModel<PixiLive2DInternalModel>>()
 const initialModelWidth = ref<number>(0)
 const initialModelHeight = ref<number>(0)
 const mouthOpenSize = computed(() => Math.max(0, Math.min(100, props.mouthOpenSize)))
+const mouthFormValue = computed(() => {
+  if (typeof props.mouthFormValue !== 'number')
+    return undefined
+
+  return Math.max(0, Math.min(1, props.mouthFormValue))
+})
 const lastUpdateTime = ref(0)
 
 const { isDark: dark } = useTheme()
@@ -535,10 +543,17 @@ watch(() => modelParameters.value.mouthOpen, (value) => {
   }
 })
 
-watch(() => modelParameters.value.mouthForm, (value) => {
+watch([() => modelParameters.value.mouthForm, mouthFormValue, mouthOpenSize], ([baseMouthForm, speechMouthForm, speechMouthOpen]) => {
   if (model.value) {
     const internalModel = model.value.internalModel
-    internalModel.coreModel.setParameterValueById('ParamMouthForm', value)
+    const speechBlend = typeof speechMouthForm === 'number'
+      ? Math.max(0.25, Math.min(0.8, 0.3 + speechMouthOpen * 0.45))
+      : 0
+    const resolvedMouthForm = typeof speechMouthForm === 'number'
+      ? (baseMouthForm * (1 - speechBlend)) + (speechMouthForm * speechBlend)
+      : baseMouthForm
+
+    internalModel.coreModel.setParameterValueById('ParamMouthForm', resolvedMouthForm)
   }
 })
 

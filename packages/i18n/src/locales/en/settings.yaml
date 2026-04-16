@@ -59,6 +59,9 @@ controls-island:
     auto: Auto (responsive)
     large: Large (default)
     small: Small
+  immersive-mode:
+    title: Immersive Stage Mode
+    description: Hide the controls island, WebSocket status, and stage hints so only AIRI remains on screen.
 live2d:
   change-model:
     from-file: Load from File

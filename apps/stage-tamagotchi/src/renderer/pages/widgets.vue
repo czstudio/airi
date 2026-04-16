@@ -155,8 +155,10 @@ onBeforeUnmount(() => {
 })
 
 const Registry: Record<string, ReturnType<typeof defineAsyncComponent>> = {
-  map: defineAsyncComponent(async () => (await import('../widgets/map')).Map),
-  weather: defineAsyncComponent(async () => (await import('../widgets/weather')).Weather),
+  'map': defineAsyncComponent(async () => (await import('../widgets/map')).Map),
+  'weather': defineAsyncComponent(async () => (await import('../widgets/weather')).Weather),
+  'teaching-overlay': defineAsyncComponent(async () => (await import('../widgets/teaching-overlay')).default),
+  'tts-director': defineAsyncComponent(async () => (await import('../widgets/tts-director')).default),
 }
 
 const GenericWidget = defineComponent({

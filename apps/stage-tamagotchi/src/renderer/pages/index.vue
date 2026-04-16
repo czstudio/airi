@@ -20,39 +20,77 @@ import { useChatOrchestratorStore } from '@proj-airi/stage-ui/stores/chat'
 import { useLive2d } from '@proj-airi/stage-ui/stores/live2d'
 import { useConsciousnessStore } from '@proj-airi/stage-ui/stores/modules/consciousness'
 import { useHearingSpeechInputPipeline } from '@proj-airi/stage-ui/stores/modules/hearing'
+import { useSpeechStore } from '@proj-airi/stage-ui/stores/modules/speech'
+import { useVisionOrchestratorStore, useVisionStore } from '@proj-airi/stage-ui/stores/modules/vision'
 import { useOnboardingStore } from '@proj-airi/stage-ui/stores/onboarding'
 import { useProvidersStore } from '@proj-airi/stage-ui/stores/providers'
-import { useSettings, useSettingsAudioDevice } from '@proj-airi/stage-ui/stores/settings'
+import { useSettings, useSettingsAudioDevice, useSettingsSceneDirector } from '@proj-airi/stage-ui/stores/settings'
+import { useSpeechRuntimeStore } from '@proj-airi/stage-ui/stores/speech-runtime'
 import { refDebounced, useBroadcastChannel } from '@vueuse/core'
+import { generateText } from '@xsai/generate-text'
+import { message } from '@xsai/utils-chat'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, onUnmounted, ref, toRef, watch } from 'vue'
+import { toast } from 'vue-sonner'
 
 import ControlsIsland from '../components/stage-islands/controls-island/index.vue'
 import ResourceStatusIsland from '../components/stage-islands/resource-status-island/index.vue'
 import StatusIsland from '../components/stage-islands/status-island/index.vue'
 
-import { electronOpenOnboarding } from '../../shared/eventa'
+import { electronOpenOnboarding, widgetsAdd, widgetsOpenWindow, widgetsPrepareWindow, widgetsUpdate } from '../../shared/eventa'
+import { buildFallbackScreenTeachingScript, buildScreenTeachingPrompt } from '../composables/screen-teaching-script'
+import { useStagePetDirectManipulation } from '../composables/use-stage-pet-direct-manipulation'
+import { useTeachingRecording } from '../composables/use-teaching-recording'
+import { useVisionScreenCapture } from '../composables/use-vision-screen-capture'
 import { useControlsIslandStore } from '../stores/controls-island'
 import { useStageWindowLifecycleStore } from '../stores/stage-window-lifecycle'
 import { useWindowStore } from '../stores/window'
+import { shouldExitImmersiveStageModeOnKey, shouldShowImmersiveExitHandle } from '../utils/immersive-stage-mode'
+import { shouldShowStageChrome } from '../utils/stage-chrome'
 import { shouldSampleStageTransparency } from '../utils/stage-three-transparency'
 
 const controlsIslandRef = ref<InstanceType<typeof ControlsIsland>>()
 const statusIslandRef = ref<InstanceType<typeof StatusIsland>>()
 const widgetStageRef = ref<InstanceType<typeof WidgetStage>>()
 const stageCanvas = toRef(() => widgetStageRef.value?.canvasElement())
+const stageHostRef = ref<HTMLElement>()
 const componentStateStage = ref<'pending' | 'loading' | 'mounted'>('pending')
 
 const isLoading = ref(true)
 
 const isIgnoringMouseEvents = ref(false)
 const shouldFadeOnCursorWithin = ref(false)
+const ttsActive = ref(false)
+
+// Broadcast channel to listen for TTS active state
+interface TtsActiveEvent {
+  type: 'tts-active'
+  active: boolean
+}
+const { data: ttsActiveData } = useBroadcastChannel<TtsActiveEvent, TtsActiveEvent>({ name: 'airi-tts-active' })
+
+// Watch for TTS active state changes
+watch(() => ttsActiveData.value, (event) => {
+  if (!event)
+    return
+  if (event.type === 'tts-active') {
+    ttsActive.value = event.active
+  }
+}, { immediate: true })
 
 const onboardingStore = useOnboardingStore()
+const sceneDirectorStore = useSettingsSceneDirector()
+const settingsStore = useSettings()
 const openOnboarding = useElectronEventaInvoke(electronOpenOnboarding)
+const openWidgets = useElectronEventaInvoke(widgetsOpenWindow)
+const prepareWidgetWindow = useElectronEventaInvoke(widgetsPrepareWindow)
+const addWidget = useElectronEventaInvoke(widgetsAdd)
+const updateWidget = useElectronEventaInvoke(widgetsUpdate)
+const { overlayRequest, recordingRequest, recordingStatus, teachingOverlayAutoOpen } = storeToRefs(sceneDirectorStore)
 
 const { isOutside: isOutsideWindow } = useElectronMouseInWindow()
-const { isOutside } = useElectronMouseInElement(controlsIslandRef)
+const controlsIslandElement = computed(() => controlsIslandRef.value?.$el as HTMLElement | undefined)
+const { isOutside } = useElectronMouseInElement(controlsIslandElement)
 const { isOutside: isOutsideStatusIsland } = useElectronMouseInElement(statusIslandRef)
 const isOutsideFor250Ms = refDebounced(isOutside, 250)
 const isOutsideStatusIslandFor250Ms = refDebounced(isOutsideStatusIsland, 250)
@@ -73,9 +111,12 @@ const isTransparentByThree = useThreeSceneIsTransparentAtPoint(
   { regionRadius: 25 },
 )
 
-const { stageModelRenderer } = storeToRefs(useSettings())
+const { stageModelRenderer, immersiveStageMode } = storeToRefs(settingsStore)
 const { stagePaused } = storeToRefs(useStageWindowLifecycleStore())
 const { fadeOnHoverEnabled } = storeToRefs(useControlsIslandStore())
+const visionStore = useVisionStore()
+const visionOrchestratorStore = useVisionOrchestratorStore()
+const { activeProvider: activeVisionProvider, activeModel: activeVisionModel } = storeToRefs(visionStore)
 const shouldUseThreeTransparencyHitTest = computed(() => shouldSampleStageTransparency({
   componentState: componentStateStage.value,
   fadeOnHoverEnabled: fadeOnHoverEnabled.value,
@@ -95,6 +136,21 @@ const isTransparent = computed(() => {
   return true
 })
 
+const screenTeachingVideoRef = ref<HTMLVideoElement | null>(null)
+const {
+  activeSourceId: teachingCaptureSourceId,
+  activeSource: teachingCaptureSource,
+  hasFetchedOnce: teachingCaptureHasFetchedOnce,
+  refetchSources: refetchTeachingSources,
+  startStream: startTeachingStream,
+  stopStream: stopTeachingStream,
+  cleanup: cleanupTeachingCapture,
+  captureFrame: captureTeachingFrame,
+} = useVisionScreenCapture({
+  types: ['screen', 'window'],
+  fetchWindowIcons: true,
+})
+
 const { isNearAnyBorder: isAroundWindowBorder } = useElectronMouseAroundWindowBorder({ threshold: 30 })
 const isAroundWindowBorderFor250Ms = refDebounced(isAroundWindowBorder, 250)
 
@@ -103,6 +159,13 @@ const setIgnoreMouseEvents = useElectronEventaInvoke(electron.window.setIgnoreMo
 const live2dStore = useLive2d()
 const { scale, positionInPercentageString } = storeToRefs(live2dStore)
 const { live2dLookAtX, live2dLookAtY } = storeToRefs(useWindowStore())
+const { interactionArmed: petInteractionArmed } = useStagePetDirectManipulation({
+  disabled: () => stagePaused.value || componentStateStage.value !== 'mounted',
+  renderer: stageModelRenderer,
+  stageElement: () => stageHostRef.value,
+  viewportHeight: () => window.innerHeight,
+  viewportWidth: () => window.innerWidth,
+})
 
 watch(componentStateStage, () => isLoading.value = componentStateStage.value !== 'mounted', { immediate: true })
 
@@ -112,7 +175,7 @@ const { pause, resume } = watch(isTransparent, (transparent) => {
 
 const hearingDialogOpen = computed(() => controlsIslandRef.value?.hearingDialogOpen ?? false)
 
-watch([isOutsideFor250Ms, isOutsideStatusIslandFor250Ms, isAroundWindowBorderFor250Ms, isOutsideWindow, isTransparent, hearingDialogOpen, fadeOnHoverEnabled, stagePaused], () => {
+watch([isOutsideFor250Ms, isOutsideStatusIslandFor250Ms, isAroundWindowBorderFor250Ms, isOutsideWindow, isTransparent, hearingDialogOpen, fadeOnHoverEnabled, stagePaused, petInteractionArmed], () => {
   if (stagePaused.value) {
     isIgnoringMouseEvents.value = false
     shouldFadeOnCursorWithin.value = false
@@ -132,11 +195,12 @@ watch([isOutsideFor250Ms, isOutsideStatusIslandFor250Ms, isAroundWindowBorderFor
 
   const insideControls = !isOutsideFor250Ms.value || !isOutsideStatusIslandFor250Ms.value
   const nearBorder = isAroundWindowBorderFor250Ms.value
+  const interactionOverride = petInteractionArmed.value
 
-  if (insideControls || nearBorder) {
+  if (insideControls || nearBorder || interactionOverride) {
     // Inside interactive controls or near resize border: do NOT ignore events
     isIgnoringMouseEvents.value = false
-    shouldFadeOnCursorWithin.value = false
+    shouldFadeOnCursorWithin.value = interactionOverride
     setIgnoreMouseEvents([false, { forward: true }])
     pause()
   }
@@ -166,7 +230,10 @@ const {
 const { supportsStreamInput } = storeToRefs(hearingPipeline)
 const providersStore = useProvidersStore()
 const consciousnessStore = useConsciousnessStore()
+const speechStore = useSpeechStore()
+const speechRuntimeStore = useSpeechRuntimeStore()
 const { activeProvider: activeChatProvider, activeModel: activeChatModel } = storeToRefs(consciousnessStore)
+const { activeSpeechProvider, activeSpeechModel, activeSpeechVoiceId } = storeToRefs(speechStore)
 const chatStore = useChatOrchestratorStore()
 const shouldUseStreamInput = computed(() => supportsStreamInput.value && !!stream.value)
 
@@ -192,6 +259,283 @@ type CaptionChannelEvent
   = | { type: 'caption-speaker', text: string }
     | { type: 'caption-assistant', text: string }
 const { post: postCaption } = useBroadcastChannel<CaptionChannelEvent, CaptionChannelEvent>({ name: 'airi-caption-overlay' })
+const teachingOverlayWidgetId = ref('')
+const { recording, startRecording, stopRecording } = useTeachingRecording({
+  onError: (error) => {
+    const message = error instanceof Error ? error.message : String(error)
+    sceneDirectorStore.setRecordingStatus({ message, state: 'error' })
+  },
+  onSaved: (fileName) => {
+    sceneDirectorStore.setRecordingStatus({ fileName, message: `Saved ${fileName}`, state: 'idle' })
+  },
+  onStateChange: (state) => {
+    if (state === 'recording') {
+      sceneDirectorStore.setRecordingStatus({ startedAt: Date.now(), state })
+      return
+    }
+
+    if (state === 'idle') {
+      if (recordingStatus.value.state === 'error')
+        return
+      sceneDirectorStore.setRecordingStatus({ state })
+      return
+    }
+
+    sceneDirectorStore.setRecordingStatus({
+      message: state === 'requesting' ? 'Waiting for screen selection…' : 'Saving recording…',
+      startedAt: recordingStatus.value.startedAt,
+      state,
+    })
+  },
+})
+
+const showStageChrome = computed(() => shouldShowStageChrome({
+  immersiveStageMode: immersiveStageMode.value,
+  ttsActive: ttsActive.value,
+}))
+const showImmersiveExitHandle = computed(() => shouldShowImmersiveExitHandle({
+  immersiveStageMode: immersiveStageMode.value,
+  ttsActive: ttsActive.value,
+}))
+
+async function syncTeachingOverlay() {
+  const request = overlayRequest.value
+  if (!request)
+    return
+
+  const componentProps = {
+    accent: request.payload.accent,
+    cursor: request.payload.cursor,
+    highlight: request.payload.highlight,
+    lines: request.payload.lines,
+    prompt: request.payload.prompt,
+    summary: request.payload.summary,
+    title: request.payload.title,
+  }
+
+  try {
+    if (!teachingOverlayWidgetId.value) {
+      const preparedId = await prepareWidgetWindow({})
+      const widgetId = preparedId ?? `teaching-overlay-${Date.now().toString(36)}`
+      teachingOverlayWidgetId.value = widgetId
+      await addWidget({
+        id: widgetId,
+        componentName: 'teaching-overlay',
+        componentProps,
+        size: { cols: 3, rows: 2 },
+        ttlMs: 0,
+      })
+    }
+    else {
+      await updateWidget({
+        id: teachingOverlayWidgetId.value,
+        componentProps,
+      })
+    }
+
+    if (teachingOverlayAutoOpen.value) {
+      await openWidgets({ id: teachingOverlayWidgetId.value })
+    }
+  }
+  catch (error) {
+    console.warn('[Main Page] Failed to sync teaching overlay widget', error)
+  }
+}
+
+async function ensureTeachingCaptureReady() {
+  if (!teachingCaptureHasFetchedOnce.value)
+    await refetchTeachingSources()
+
+  if (!teachingCaptureSourceId.value)
+    throw new Error('No screen source available to capture.')
+
+  const stream = await startTeachingStream()
+  const video = screenTeachingVideoRef.value
+  if (!video)
+    throw new Error('Screen teaching video host is unavailable.')
+
+  video.srcObject = stream
+  await video.play()
+
+  await new Promise<void>((resolve) => {
+    if (video.readyState >= 2) {
+      resolve()
+      return
+    }
+    video.onloadedmetadata = () => resolve()
+  })
+
+  const dataUrl = captureTeachingFrame(video, 0.88, 1440, 900)
+  if (!dataUrl)
+    throw new Error('Failed to capture the current screen frame.')
+
+  stopTeachingStream()
+  video.pause()
+  video.srcObject = null
+
+  return dataUrl
+}
+
+async function withTimeout<T>(task: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return await new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(`${label} 超时，请稍后重试。`))
+    }, timeoutMs)
+
+    task.then((result) => {
+      window.clearTimeout(timer)
+      resolve(result)
+    }).catch((error) => {
+      window.clearTimeout(timer)
+      reject(error)
+    })
+  })
+}
+
+async function buildDesktopTeachingScript(screenSummary: string) {
+  try {
+    const provider = await providersStore.getProviderInstance(activeChatProvider.value) as ChatProvider | undefined
+    if (!provider || !activeChatModel.value)
+      throw new Error('Chat provider is not ready.')
+
+    const response = await withTimeout(generateText({
+      ...provider.chat(activeChatModel.value),
+      messages: message.messages(
+        message.user(buildScreenTeachingPrompt({ screenSummary })),
+      ),
+    }), 15000, '讲解稿生成')
+
+    const script = response.text?.trim()
+    if (!script)
+      throw new Error('Empty teaching script')
+
+    return script
+  }
+  catch (error) {
+    console.warn('[Main Page] Falling back to heuristic teaching script', error)
+    return buildFallbackScreenTeachingScript({ screenSummary })
+  }
+}
+
+async function ensureDesktopTeachingProviders() {
+  if (!activeVisionProvider.value && activeChatProvider.value)
+    activeVisionProvider.value = activeChatProvider.value
+  if (!activeVisionModel.value && activeChatModel.value)
+    activeVisionModel.value = activeChatModel.value
+
+  if (!activeSpeechProvider.value || activeSpeechProvider.value === 'speech-noop')
+    activeSpeechProvider.value = 'volcengine'
+  if (!activeSpeechModel.value)
+    activeSpeechModel.value = 'v1'
+  if (!activeSpeechVoiceId.value)
+    activeSpeechVoiceId.value = 'zh_female_yuanqinvyou_moon_bigtts'
+
+  if (activeSpeechProvider.value)
+    await speechStore.loadVoicesForProvider(activeSpeechProvider.value)
+}
+
+async function waitForScenePreviewPlaybackStart(timeoutMs = 10000) {
+  return await new Promise<boolean>((resolve) => {
+    let settled = false
+    const cleanupFns: Array<() => void> = []
+    const timer = window.setTimeout(() => finish(false), timeoutMs)
+
+    function cleanup() {
+      window.clearTimeout(timer)
+      cleanupFns.splice(0).forEach(fn => fn())
+    }
+
+    function finish(result: boolean) {
+      if (settled)
+        return
+      settled = true
+      cleanup()
+      resolve(result)
+    }
+
+    cleanupFns.push(speechRuntimeStore.onPlaybackStart((event) => {
+      if (event.item.ownerId === 'scene-preview')
+        finish(true)
+    }))
+
+    cleanupFns.push(speechRuntimeStore.onPlaybackInterrupt((event) => {
+      if (event.item.ownerId === 'scene-preview')
+        finish(false)
+    }))
+  })
+}
+
+async function handleTeachCurrentScreen() {
+  try {
+    toast.info('AIRI 正在准备读取屏幕并生成讲解稿…')
+    await ensureDesktopTeachingProviders()
+    const imageDataUrl = await ensureTeachingCaptureReady()
+    toast.info('AIRI 已抓到屏幕，正在理解当前网页…')
+
+    if (!activeVisionProvider.value || !activeVisionModel.value) {
+      throw new Error('Vision model is not configured.')
+    }
+
+    let screenSummary = ''
+    try {
+      const result = await withTimeout(visionOrchestratorStore.processCapture({
+        imageDataUrl,
+        workloadId: 'screen:ocr',
+        sourceId: teachingCaptureSourceId.value || 'screen:desktop-teach',
+        publishContext: false,
+      }), 15000, '屏幕理解')
+      screenSummary = result.text
+    }
+    catch (error) {
+      console.warn('[Main Page] Vision capture timed out or failed, falling back to source label', error)
+      screenSummary = teachingCaptureSource.value?.name
+        ? `当前窗口可能是：${teachingCaptureSource.value.name}。请先从页面主题开始，再解释主体内容和重点。`
+        : '当前屏幕上是一个网页页面，请先讲页面主题，再讲最值得关注的重点。'
+      toast.info('屏幕理解超时，AIRI 正在用保守模式继续讲课。')
+    }
+
+    const script = await buildDesktopTeachingScript(screenSummary)
+    toast.info('AIRI 正在整理讲解稿并准备开口…')
+
+    sceneDirectorStore.teachingDraftTitle = '屏幕网页讲解'
+    sceneDirectorStore.teachingDraftSummary = screenSummary.slice(0, 180)
+    sceneDirectorStore.teachingDraftPrompt = '围绕屏幕上的网页内容，由浅入深地讲解，并抓出最值得关注的重点。'
+    sceneDirectorStore.teachingDraftScript = script
+    sceneDirectorStore.teachingDraftEmotion = 'curious'
+    sceneDirectorStore.teachingDraftEmotionIntensity = 0.86
+    sceneDirectorStore.teachingSilentPreviewMuted = false
+    sceneDirectorStore.teachingDraftHighlight = {
+      ...sceneDirectorStore.teachingDraftHighlight,
+      label: '当前重点',
+      x: 14,
+      y: 12,
+      width: 72,
+      height: 28,
+    }
+    sceneDirectorStore.teachingDraftCursor = {
+      ...sceneDirectorStore.teachingDraftCursor,
+      startX: 24,
+      startY: 72,
+      endX: 56,
+      endY: 28,
+      durationMs: 1600,
+    }
+
+    sceneDirectorStore.requestOverlayRefresh()
+    sceneDirectorStore.requestSpeechPreview()
+
+    const playbackStarted = await waitForScenePreviewPlaybackStart()
+    if (!playbackStarted) {
+      throw new Error('讲解稿已经生成，但语音没有成功开始播放。')
+    }
+
+    toast.success('AIRI 已开始讲课。')
+  }
+  catch (error) {
+    console.error('[Main Page] Failed to teach current screen', error)
+    toast.error(`开始讲课失败：${error instanceof Error ? error.message : String(error)}`)
+  }
+}
 
 async function handleSpeechStart() {
   if (shouldUseStreamInput.value) {
@@ -330,11 +674,55 @@ onMounted(() => {
   if (onboardingStore.needsOnboarding) {
     openOnboarding()
   }
+
+  window.addEventListener('keydown', handleImmersiveStageModeKeydown)
 })
+
+watch(() => overlayRequest.value?.id, (requestId) => {
+  if (!requestId)
+    return
+
+  void syncTeachingOverlay()
+}, { immediate: true })
+
+watch(() => recordingRequest.value?.id, (requestId) => {
+  if (!requestId)
+    return
+
+  const request = recordingRequest.value
+  if (!request)
+    return
+
+  if (request.action === 'start') {
+    void startRecording({
+      durationMs: request.durationMs,
+      stem: request.stem,
+    })
+    return
+  }
+
+  void stopRecording()
+}, { immediate: true })
 
 onUnmounted(() => {
   stopAudioInteraction()
+  cleanupTeachingCapture()
+  window.removeEventListener('keydown', handleImmersiveStageModeKeydown)
 })
+
+function handleImmersiveStageModeKeydown(event: KeyboardEvent) {
+  if (!immersiveStageMode.value)
+    return
+
+  if (!shouldExitImmersiveStageModeOnKey(event.key))
+    return
+
+  immersiveStageMode.value = false
+}
+
+function exitImmersiveStageMode() {
+  immersiveStageMode.value = false
+}
 
 watch([stream, () => vadLoaded.value], async ([s, loaded]) => {
   if (enabled.value && loaded && s) {
@@ -366,6 +754,7 @@ watch([stream, () => vadLoaded.value], async ([s, loaded]) => {
       ]"
     >
       <div
+        ref="stageHostRef"
         :class="[
           shouldFadeOnCursorWithin ? 'op-0' : 'op-100',
           'absolute',
@@ -375,8 +764,8 @@ watch([stream, () => vadLoaded.value], async ([s, loaded]) => {
           'transition-opacity duration-250 ease-in-out',
         ]"
       >
-        <StatusIsland ref="statusIslandRef" />
-        <ResourceStatusIsland />
+        <StatusIsland v-show="showStageChrome" ref="statusIslandRef" />
+        <ResourceStatusIsland v-show="showStageChrome" />
         <WidgetStage
           ref="widgetStageRef"
           v-model:state="componentStateStage"
@@ -390,8 +779,46 @@ watch([stream, () => vadLoaded.value], async ([s, loaded]) => {
           mb="<md:18"
         />
         <ControlsIsland
+          v-show="showStageChrome"
           ref="controlsIslandRef"
+          @teach-current-screen="handleTeachCurrentScreen"
         />
+        <video ref="screenTeachingVideoRef" class="hidden" muted playsinline />
+        <div
+          v-if="petInteractionArmed && showStageChrome"
+          :class="[
+            'pointer-events-none absolute left-1/2 top-4 z-30 -translate-x-1/2 rounded-full px-3 py-1.5',
+            'bg-black/55 text-white/90 backdrop-blur-md',
+            'text-xs uppercase tracking-[0.18em]',
+          ]"
+        >
+          Alt Drag To Reposition · Wheel To Scale
+        </div>
+        <div
+          v-if="recording && showStageChrome"
+          :class="[
+            'pointer-events-none absolute left-1/2 top-14 z-30 -translate-x-1/2 rounded-full px-3 py-1.5',
+            'bg-red-600/80 text-white backdrop-blur-md',
+            'text-xs uppercase tracking-[0.18em]',
+          ]"
+        >
+          Recording Teaching Demo…
+        </div>
+        <button
+          v-if="showImmersiveExitHandle"
+          type="button"
+          :class="[
+            'absolute right-3 top-3 z-40',
+            'rounded-full px-3 py-1.5',
+            'bg-black/50 text-white/85 backdrop-blur-md',
+            'text-xs uppercase tracking-[0.18em]',
+            'transition-all duration-200 ease-in-out',
+            'hover:bg-black/70 hover:text-white',
+          ]"
+          @click="exitImmersiveStageMode"
+        >
+          退出沉浸
+        </button>
       </div>
     </div>
     <!-- Loading overlay sits on top, does not hide the stage -->
