@@ -3,6 +3,7 @@ import { defineStore, storeToRefs } from 'pinia'
 import { useSettingsControlsIsland } from './controls-island'
 import { useSettingsGeneral } from './general'
 import { useSettingsLive2d } from './live2d'
+import { useSettingsSceneDirector } from './scene-director'
 import { useSettingsStageModel } from './stage-model'
 import { useSettingsTheme } from './theme'
 
@@ -11,6 +12,7 @@ export * from './audio-device'
 export * from './controls-island'
 export * from './general'
 export * from './live2d'
+export * from './scene-director'
 export * from './stage-model'
 export * from './theme'
 // Export constants
@@ -27,6 +29,7 @@ export const useSettings = defineStore('settings', () => {
   const general = useSettingsGeneral()
   const stageModel = useSettingsStageModel()
   const live2d = useSettingsLive2d()
+  const sceneDirector = useSettingsSceneDirector()
   const theme = useSettingsTheme()
   const controlsIsland = useSettingsControlsIsland()
 
@@ -34,6 +37,7 @@ export const useSettings = defineStore('settings', () => {
     await stageModel.resetState()
     general.resetState()
     live2d.resetState()
+    sceneDirector.resetState()
     theme.resetState()
     controlsIsland.resetState()
   }
@@ -42,6 +46,7 @@ export const useSettings = defineStore('settings', () => {
   const generalRefs = storeToRefs(general)
   const stageModelRefs = storeToRefs(stageModel)
   const live2dRefs = storeToRefs(live2d)
+  const sceneDirectorRefs = storeToRefs(sceneDirector)
   const themeRefs = storeToRefs(theme)
   const controlsIslandRefs = storeToRefs(controlsIsland)
 
@@ -67,6 +72,34 @@ export const useSettings = defineStore('settings', () => {
     live2dShadowEnabled: live2dRefs.live2dShadowEnabled,
     live2dMaxFps: live2dRefs.live2dMaxFps,
 
+    // Scene director settings
+    petDirectManipulationEnabled: sceneDirectorRefs.petDirectManipulationEnabled,
+    petWheelScaleEnabled: sceneDirectorRefs.petWheelScaleEnabled,
+    teachingOverlayAutoOpen: sceneDirectorRefs.teachingOverlayAutoOpen,
+    teachingSilentPreviewMuted: sceneDirectorRefs.teachingSilentPreviewMuted,
+    teachingDraftTitle: sceneDirectorRefs.teachingDraftTitle,
+    teachingDraftSummary: sceneDirectorRefs.teachingDraftSummary,
+    teachingDraftScript: sceneDirectorRefs.teachingDraftScript,
+    teachingDraftPrompt: sceneDirectorRefs.teachingDraftPrompt,
+    teachingDraftEmotion: sceneDirectorRefs.teachingDraftEmotion,
+    teachingDraftEmotionIntensity: sceneDirectorRefs.teachingDraftEmotionIntensity,
+    directTtsText: sceneDirectorRefs.directTtsText,
+    directTtsEmotion: sceneDirectorRefs.directTtsEmotion,
+    directTtsEmotionIntensity: sceneDirectorRefs.directTtsEmotionIntensity,
+    directTtsMuted: sceneDirectorRefs.directTtsMuted,
+    teachingDraftAccent: sceneDirectorRefs.teachingDraftAccent,
+    teachingRecordingDurationMs: sceneDirectorRefs.teachingRecordingDurationMs,
+    teachingRecordingFileStem: sceneDirectorRefs.teachingRecordingFileStem,
+    teachingRecordingIncludeOverlay: sceneDirectorRefs.teachingRecordingIncludeOverlay,
+    teachingDraftHighlight: sceneDirectorRefs.teachingDraftHighlight,
+    teachingDraftCursor: sceneDirectorRefs.teachingDraftCursor,
+    teachingDraftLines: sceneDirectorRefs.teachingDraftLines,
+    previewRequest: sceneDirectorRefs.previewRequest,
+    directTtsRequest: sceneDirectorRefs.directTtsRequest,
+    overlayRequest: sceneDirectorRefs.overlayRequest,
+    recordingRequest: sceneDirectorRefs.recordingRequest,
+    recordingStatus: sceneDirectorRefs.recordingStatus,
+
     // Theme settings
     themeColorsHue: themeRefs.themeColorsHue,
     themeColorsHueDynamic: themeRefs.themeColorsHueDynamic,
@@ -75,11 +108,19 @@ export const useSettings = defineStore('settings', () => {
     allowVisibleOnAllWorkspaces: controlsIslandRefs.allowVisibleOnAllWorkspaces,
     alwaysOnTop: controlsIslandRefs.alwaysOnTop,
     controlsIslandIconSize: controlsIslandRefs.controlsIslandIconSize,
+    immersiveStageMode: controlsIslandRefs.immersiveStageMode,
 
     // Methods
     setThemeColorsHue: theme.setThemeColorsHue,
     applyPrimaryColorFrom: theme.applyPrimaryColorFrom,
     isColorSelectedForPrimary: theme.isColorSelectedForPrimary,
+    buildTeachingOverlayPayload: sceneDirector.buildOverlayPayload,
+    requestSceneSpeechPreview: sceneDirector.requestSpeechPreview,
+    requestSceneDirectTtsPreview: sceneDirector.requestDirectTtsPreview,
+    requestSceneOverlayRefresh: sceneDirector.requestOverlayRefresh,
+    requestSceneRecordingStart: sceneDirector.requestRecordingStart,
+    requestSceneRecordingStop: sceneDirector.requestRecordingStop,
+    setSceneRecordingStatus: sceneDirector.setRecordingStatus,
     initializeStageModel: stageModel.initializeStageModel,
     updateStageModel: stageModel.updateStageModel,
     resetState,

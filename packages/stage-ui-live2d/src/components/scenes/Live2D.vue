@@ -3,7 +3,7 @@ import type { Live2DControlIntent } from '../../adapters/webpage-narration/live2
 
 import { Screen } from '@proj-airi/ui'
 import { storeToRefs } from 'pinia'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import Live2DCanvas from './live2d/Canvas.vue'
 import Live2DModel from './live2d/Model.vue'
@@ -13,14 +13,17 @@ import { useLive2d } from '../../stores/live2d'
 import '../../utils/live2d-zip-loader'
 import '../../utils/live2d-opfs-registration'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   modelSrc?: string
   modelId?: string
 
   paused?: boolean
   mouthOpenSize?: number
+  mouthFormValue?: number
   focusAt?: { x: number, y: number }
   disableFocusAt?: boolean
+  xOffset?: number | string
+  yOffset?: number | string
   scale?: number
   themeColorsHue?: number
   themeColorsHueDynamic?: boolean
@@ -42,6 +45,7 @@ withDefaults(defineProps<{
   paused: false,
   focusAt: () => ({ x: 0, y: 0 }),
   mouthOpenSize: 0,
+  mouthFormValue: undefined,
   scale: 1,
   themeColorsHue: 220.44,
   themeColorsHueDynamic: false,
@@ -61,6 +65,10 @@ const live2dCanvasRef = ref<InstanceType<typeof Live2DCanvas>>()
 
 const live2d = useLive2d()
 const { position } = storeToRefs(live2d)
+// NOTICE: Stage callers pass explicit offsets for each shell/layout.
+//         Fall back to the shared store when Live2DScene is used directly.
+const resolvedXOffset = computed(() => props.xOffset ?? position.value.x)
+const resolvedYOffset = computed(() => props.yOffset ?? position.value.y)
 
 watch([componentStateModel, componentStateCanvas], () => {
   componentState.value = (componentStateModel.value === 'mounted' && componentStateCanvas.value === 'mounted')
@@ -93,12 +101,13 @@ defineExpose({
         :model-id="modelId"
         :app="app"
         :mouth-open-size="mouthOpenSize"
+        :mouth-form-value="mouthFormValue"
         :width="width"
         :height="height"
         :paused="paused"
         :focus-at="focusAt"
-        :x-offset="position.x"
-        :y-offset="position.y"
+        :x-offset="resolvedXOffset"
+        :y-offset="resolvedYOffset"
         :scale="scale"
         :disable-focus-at="disableFocusAt"
         :theme-colors-hue="themeColorsHue"

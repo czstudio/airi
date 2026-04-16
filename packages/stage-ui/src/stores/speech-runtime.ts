@@ -13,6 +13,18 @@ export const useSpeechRuntimeStore = defineStore('speech-runtime', () => {
     await runtime.registerHost(pipeline)
   }
 
+  function onPlaybackStart(listener: Parameters<typeof runtime.onPlaybackStart>[0]) {
+    return runtime.onPlaybackStart(listener)
+  }
+
+  function onPlaybackEnd(listener: Parameters<typeof runtime.onPlaybackEnd>[0]) {
+    return runtime.onPlaybackEnd(listener)
+  }
+
+  function onPlaybackInterrupt(listener: Parameters<typeof runtime.onPlaybackInterrupt>[0]) {
+    return runtime.onPlaybackInterrupt(listener)
+  }
+
   function isHost() {
     return runtime.isHost()
   }
@@ -24,6 +36,9 @@ export const useSpeechRuntimeStore = defineStore('speech-runtime', () => {
   return {
     openIntent,
     registerHost,
+    onPlaybackStart,
+    onPlaybackEnd,
+    onPlaybackInterrupt,
     isHost,
     dispose,
   }

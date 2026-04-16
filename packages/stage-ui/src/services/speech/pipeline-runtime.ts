@@ -1,4 +1,12 @@
-import type { createSpeechPipeline, IntentHandle, IntentOptions, TextToken } from '@proj-airi/pipelines-audio'
+import type {
+  createSpeechPipeline,
+  IntentHandle,
+  IntentOptions,
+  PlaybackEndEvent,
+  PlaybackInterruptEvent,
+  PlaybackStartEvent,
+  TextToken,
+} from '@proj-airi/pipelines-audio'
 
 import type { SpeechIntentStartPayload, SpeechIntentTokenPayload } from './bus'
 
@@ -23,6 +31,9 @@ function createId(prefix: string) {
 export interface SpeechPipelineRuntime {
   openIntent: (options?: IntentOptions) => IntentHandle
   registerHost: (pipeline: ReturnType<typeof createSpeechPipeline<AudioBuffer>>) => Promise<void>
+  onPlaybackStart: (listener: (event: PlaybackStartEvent<AudioBuffer>) => void) => () => void
+  onPlaybackEnd: (listener: (event: PlaybackEndEvent<AudioBuffer>) => void) => () => void
+  onPlaybackInterrupt: (listener: (event: PlaybackInterruptEvent<AudioBuffer>) => void) => () => void
   isHost: () => boolean
   dispose: () => Promise<void>
 }
@@ -37,6 +48,36 @@ export function createSpeechPipelineRuntime(): SpeechPipelineRuntime {
 
   const remoteIntentMap = new Map<string, IntentHandle>()
   const context = getSpeechBusContext()
+  const hostCleanupFns: Array<() => void> = []
+  const playbackListeners = {
+    start: [] as Array<(event: PlaybackStartEvent<AudioBuffer>) => void>,
+    end: [] as Array<(event: PlaybackEndEvent<AudioBuffer>) => void>,
+    interrupt: [] as Array<(event: PlaybackInterruptEvent<AudioBuffer>) => void>,
+  }
+
+  function subscribePlaybackListener<TEvent extends PlaybackStartEvent<AudioBuffer> | PlaybackEndEvent<AudioBuffer> | PlaybackInterruptEvent<AudioBuffer>>(
+    listeners: Array<(event: TEvent) => void>,
+    listener: (event: TEvent) => void,
+  ) {
+    listeners.push(listener)
+    return () => {
+      const index = listeners.indexOf(listener)
+      if (index >= 0)
+        listeners.splice(index, 1)
+    }
+  }
+
+  function emitPlaybackStart(event: PlaybackStartEvent<AudioBuffer>) {
+    playbackListeners.start.forEach(listener => listener(event))
+  }
+
+  function emitPlaybackEnd(event: PlaybackEndEvent<AudioBuffer>) {
+    playbackListeners.end.forEach(listener => listener(event))
+  }
+
+  function emitPlaybackInterrupt(event: PlaybackInterruptEvent<AudioBuffer>) {
+    playbackListeners.interrupt.forEach(listener => listener(event))
+  }
 
   function bindSpeechBusToHost() {
     if (bound)
@@ -232,6 +273,9 @@ export function createSpeechPipelineRuntime(): SpeechPipelineRuntime {
       hostPipeline = pipeline
       hostReady = true
       bindSpeechBusToHost()
+      hostCleanupFns.push(pipeline.on('onPlaybackStart', emitPlaybackStart))
+      hostCleanupFns.push(pipeline.on('onPlaybackEnd', emitPlaybackEnd))
+      hostCleanupFns.push(pipeline.on('onPlaybackInterrupt', emitPlaybackInterrupt))
     }
     finally {
       mutex.release()
@@ -252,6 +296,7 @@ export function createSpeechPipelineRuntime(): SpeechPipelineRuntime {
   async function dispose() {
     await mutex.acquire()
     try {
+      hostCleanupFns.splice(0).forEach(cleanup => cleanup())
       hostPipeline = null
       hostReady = false
       remoteIntentMap.clear()
@@ -264,6 +309,15 @@ export function createSpeechPipelineRuntime(): SpeechPipelineRuntime {
   return {
     openIntent,
     registerHost,
+    onPlaybackStart(listener) {
+      return subscribePlaybackListener(playbackListeners.start, listener)
+    },
+    onPlaybackEnd(listener) {
+      return subscribePlaybackListener(playbackListeners.end, listener)
+    },
+    onPlaybackInterrupt(listener) {
+      return subscribePlaybackListener(playbackListeners.interrupt, listener)
+    },
     isHost,
     dispose,
   }

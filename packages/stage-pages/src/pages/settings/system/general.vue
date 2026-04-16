@@ -70,6 +70,18 @@ const languages = computed(() => {
       ]"
     />
 
+    <FieldCheckbox
+      v-if="showControlsIsland"
+      v-model="settings.immersiveStageMode"
+      v-motion
+      :initial="{ opacity: 0, y: 10 }"
+      :enter="{ opacity: 1, y: 0 }"
+      :duration="250 + (5 * 10)"
+      :delay="5 * 50"
+      :label="t('settings.controls-island.immersive-mode.title')"
+      :description="t('settings.controls-island.immersive-mode.description')"
+    />
+
     <div
       v-motion
       text="neutral-200/50 dark:neutral-600/20" pointer-events-none

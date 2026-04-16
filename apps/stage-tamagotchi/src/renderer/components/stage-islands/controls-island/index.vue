@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { defineInvoke } from '@moeru/eventa'
 import { useElectronEventaContext, useElectronEventaInvoke, useElectronMouseInElement } from '@proj-airi/electron-vueuse'
-import { useSettings, useSettingsAudioDevice } from '@proj-airi/stage-ui/stores/settings'
+import { useSettings, useSettingsAudioDevice, useSettingsSceneDirector } from '@proj-airi/stage-ui/stores/settings'
 import { useTheme } from '@proj-airi/ui'
 import { refDebounced, useIntervalFn } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
@@ -22,29 +22,40 @@ import {
   electronOpenSettings,
   electronStartDraggingWindow,
   electronWindowSetAlwaysOnTop,
+  widgetsAdd,
+  widgetsOpenWindow,
+  widgetsPrepareWindow,
 } from '../../../../shared/eventa'
 
+const emit = defineEmits<{
+  (e: 'teachCurrentScreen'): void
+}>()
 const { isDark, toggleDark } = useTheme()
 const { t } = useI18n()
 
 const settingsAudioDeviceStore = useSettingsAudioDevice()
 const settingsStore = useSettings()
+const sceneDirectorStore = useSettingsSceneDirector()
 const context = useElectronEventaContext()
 const { enabled } = storeToRefs(settingsAudioDeviceStore)
-const { alwaysOnTop, controlsIslandIconSize } = storeToRefs(settingsStore)
+const { alwaysOnTop, controlsIslandIconSize, immersiveStageMode } = storeToRefs(settingsStore)
+const { recordingStatus } = storeToRefs(sceneDirectorStore)
 const openSettings = useElectronEventaInvoke(electronOpenSettings)
 const openChat = useElectronEventaInvoke(electronOpenChat)
+const openWidgets = useElectronEventaInvoke(widgetsOpenWindow)
+const prepareWidgetWindow = useElectronEventaInvoke(widgetsPrepareWindow)
+const addWidget = useElectronEventaInvoke(widgetsAdd)
 const isLinux = useElectronEventaInvoke(electron.app.isLinux)
 const closeWindow = useElectronEventaInvoke(electronAppQuit)
 const setAlwaysOnTop = useElectronEventaInvoke(electronWindowSetAlwaysOnTop)
 
 const expanded = ref(false)
 const islandRef = ref<HTMLElement>()
+const directTtsWidgetId = ref('')
 
 // Expose whether hearing dialog is open so parent can disable click-through
 const hearingDialogOpen = ref(false)
 defineExpose({ hearingDialogOpen })
-
 const { isOutside } = useElectronMouseInElement(islandRef)
 const isOutsideAfter2seconds = refDebounced(isOutside, 1500)
 
@@ -67,6 +78,11 @@ watch(alwaysOnTop, (val) => {
 
 function toggleAlwaysOnTop() {
   alwaysOnTop.value = !alwaysOnTop.value
+}
+
+function toggleImmersiveStageMode() {
+  immersiveStageMode.value = !immersiveStageMode.value
+  expanded.value = false
 }
 
 // Grouped classes for icon / border / padding and combined style class
@@ -105,6 +121,49 @@ const startDraggingWindow = !isLinux() ? defineInvoke(context.value, electronSta
 
 function refreshWindow() {
   window.location.reload()
+}
+
+function triggerScenePreview() {
+  sceneDirectorStore.requestSpeechPreview()
+}
+
+function triggerTeachingOverlay() {
+  sceneDirectorStore.requestOverlayRefresh()
+}
+
+function toggleTeachingRecording() {
+  if (recordingStatus.value.state === 'recording') {
+    sceneDirectorStore.requestRecordingStop()
+    return
+  }
+
+  sceneDirectorStore.requestRecordingStart()
+}
+
+function triggerTeachCurrentScreen() {
+  emit('teachCurrentScreen')
+}
+
+async function openDirectTtsComposer() {
+  try {
+    if (!directTtsWidgetId.value) {
+      const preparedId = await prepareWidgetWindow({})
+      const widgetId = preparedId ?? `tts-director-${Date.now().toString(36)}`
+      directTtsWidgetId.value = widgetId
+      await addWidget({
+        id: widgetId,
+        componentName: 'tts-director',
+        componentProps: {},
+        size: { cols: 3, rows: 3 },
+        ttlMs: 0,
+      })
+    }
+
+    await openWidgets({ id: directTtsWidgetId.value })
+  }
+  catch (error) {
+    console.warn('Failed to open direct TTS composer', error)
+  }
 }
 </script>
 
@@ -185,6 +244,69 @@ function refreshWindow() {
               </ControlsIslandHearingConfig>
               <template #tooltip>
                 {{ t('tamagotchi.stage.controls-island.open-hearing-controls') }}
+              </template>
+            </ControlButtonTooltip>
+
+            <ControlButtonTooltip disable-hoverable-content>
+              <ControlButton :button-style="adjustStyleClasses.button" @click="toggleImmersiveStageMode">
+                <div
+                  :class="[
+                    adjustStyleClasses.icon,
+                    immersiveStageMode ? 'i-solar:eye-closed-bold-duotone text-primary-500 dark:text-primary-300' : 'i-solar:eye-bold-duotone',
+                  ]"
+                  text="neutral-800 dark:neutral-300"
+                />
+              </ControlButton>
+              <template #tooltip>
+                {{ immersiveStageMode ? '退出沉浸模式（Esc）' : '进入沉浸模式' }}
+              </template>
+            </ControlButtonTooltip>
+
+            <ControlButtonTooltip disable-hoverable-content>
+              <ControlButton :button-style="adjustStyleClasses.button" @click="triggerTeachCurrentScreen">
+                <div i-solar:clapperboard-play-bold-duotone :class="adjustStyleClasses.icon" text="neutral-800 dark:neutral-300" />
+              </ControlButton>
+              <template #tooltip>
+                开始讲课
+              </template>
+            </ControlButtonTooltip>
+
+            <ControlButtonTooltip disable-hoverable-content>
+              <ControlButton :button-style="adjustStyleClasses.button" @click="openDirectTtsComposer">
+                <div i-solar:user-speak-rounded-bold-duotone :class="adjustStyleClasses.icon" text="neutral-800 dark:neutral-300" />
+              </ControlButton>
+              <template #tooltip>
+                开始 TTS
+              </template>
+            </ControlButtonTooltip>
+
+            <ControlButtonTooltip disable-hoverable-content>
+              <ControlButton :button-style="adjustStyleClasses.button" @click="triggerScenePreview">
+                <div i-solar:play-circle-bold-duotone :class="adjustStyleClasses.icon" text="neutral-800 dark:neutral-300" />
+              </ControlButton>
+              <template #tooltip>
+                Trigger teaching speech preview
+              </template>
+            </ControlButtonTooltip>
+
+            <ControlButtonTooltip disable-hoverable-content>
+              <ControlButton :button-style="adjustStyleClasses.button" @click="triggerTeachingOverlay">
+                <div i-solar:sidebar-code-bold-duotone :class="adjustStyleClasses.icon" text="neutral-800 dark:neutral-300" />
+              </ControlButton>
+              <template #tooltip>
+                Refresh teaching overlay
+              </template>
+            </ControlButtonTooltip>
+
+            <ControlButtonTooltip disable-hoverable-content>
+              <ControlButton :button-style="adjustStyleClasses.button" @click="toggleTeachingRecording">
+                <div
+                  :class="[adjustStyleClasses.icon, recordingStatus.state === 'recording' ? 'i-solar:stop-circle-bold-duotone text-red-500' : 'i-solar:videocamera-record-bold-duotone']"
+                  text="neutral-800 dark:neutral-300"
+                />
+              </ControlButton>
+              <template #tooltip>
+                {{ recordingStatus.state === 'recording' ? 'Stop teaching recording' : 'Start teaching recording' }}
               </template>
             </ControlButtonTooltip>
 

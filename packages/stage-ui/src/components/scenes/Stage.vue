@@ -2,10 +2,12 @@
 import type { DuckDBWasmDrizzleDatabase } from '@proj-airi/drizzle-duckdb-wasm'
 import type { Live2DLipSync, Live2DLipSyncOptions } from '@proj-airi/model-driver-lipsync'
 import type { Profile } from '@proj-airi/model-driver-lipsync/shared/wlipsync'
+import type { Live2DControlIntent } from '@proj-airi/stage-ui-live2d/adapters/webpage-narration'
 import type { SpeechProviderWithExtraOptions } from '@xsai-ext/providers/utils'
-import type { UnElevenLabsOptions } from 'unspeech'
 
 import type { EmotionPayload } from '../../constants/emotions'
+import type { StageNarrationChannelEvent } from '../../services/speech/stage-narration-channel'
+import type { ScenePreviewRequest, StageNarrationRequest } from '../../services/speech/teaching-preview'
 
 import { drizzle } from '@proj-airi/drizzle-duckdb-wasm'
 import { getImportUrlBundles } from '@proj-airi/drizzle-duckdb-wasm/bundles/import-url-browser'
@@ -27,12 +29,25 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useDelayMessageQueue, useEmotionsMessageQueue } from '../../composables/queues'
 import { llmInferenceEndToken } from '../../constants'
 import { EMOTION_EmotionMotionName_value, EMOTION_VRMExpressionName_value, EmotionThinkMotionName } from '../../constants/emotions'
+import { resolveLive2DMouthPose } from '../../services/speech/live2d-mouth-shape'
+import { resolveSpeechVoice } from '../../services/speech/resolve-speech-voice'
+import { STAGE_NARRATION_CHANNEL_NAME } from '../../services/speech/stage-narration-channel'
+import {
+  buildDirectTtsScenePreviewRequest,
+  buildDirectTtsSegments,
+  buildScenePreviewNarrationIntent,
+  buildScenePreviewSegments,
+  createStageNarrationPayload,
+  isStageNarrationOwner,
+
+} from '../../services/speech/teaching-preview'
+import { resolveVolcengineNarrationConfig } from '../../services/speech/volcengine-narration'
 import { useAudioContext, useSpeakingStore } from '../../stores/audio'
 import { useChatOrchestratorStore } from '../../stores/chat'
 import { useAiriCardStore } from '../../stores/modules'
 import { useSpeechStore } from '../../stores/modules/speech'
 import { useProvidersStore } from '../../stores/providers'
-import { useSettings } from '../../stores/settings'
+import { useSettings, useSettingsSceneDirector } from '../../stores/settings'
 import { useSpeechRuntimeStore } from '../../stores/speech-runtime'
 import { shouldRunLive2dLipSyncLoop } from './runtime'
 
@@ -62,6 +77,7 @@ const vrmViewerRef = ref<InstanceType<typeof ThreeScene>>()
 const live2dSceneRef = ref<InstanceType<typeof Live2DScene>>()
 
 const settingsStore = useSettings()
+const sceneDirectorStore = useSettingsSceneDirector()
 const {
   stageModelRenderer,
   stageViewControlsEnabled,
@@ -76,9 +92,17 @@ const {
   live2dShadowEnabled,
   live2dMaxFps,
 } = storeToRefs(settingsStore)
+const {
+  previewRequest,
+  directTtsRequest,
+} = storeToRefs(sceneDirectorStore)
 const { mouthOpenSize } = storeToRefs(useSpeakingStore())
+const mouthFormValue = ref<number>()
+const previewNarrationIntent = ref<Live2DControlIntent>()
 const { audioContext } = useAudioContext()
 const currentAudioSource = ref<AudioBufferSourceNode>()
+const resolvedWebpageNarrationEnabled = computed(() => props.webpageNarrationEnabled || !!previewNarrationIntent.value)
+const resolvedWebpageNarrationIntent = computed(() => previewNarrationIntent.value ?? props.webpageNarrationIntent)
 
 const { onBeforeMessageComposed, onBeforeSend, onTokenLiteral, onTokenSpecial, onStreamEnd, onAssistantResponseEnd } = useChatOrchestratorStore()
 const chatHookCleanups: Array<() => void> = []
@@ -98,10 +122,16 @@ type CaptionChannelEvent
 const { post: postCaption } = useBroadcastChannel<CaptionChannelEvent, CaptionChannelEvent>({ name: 'airi-caption-overlay' })
 const assistantCaption = ref('')
 
+// Broadcast channel to announce TTS active state to other UI (hide/show overlays)
+const { post: postTtsActive } = useBroadcastChannel<{ type: 'tts-active', active: boolean }, { type: 'tts-active', active: boolean }>({ name: 'airi-tts-active' })
+
 type PresentEvent
   = | { type: 'assistant-reset' }
     | { type: 'assistant-append', text: string }
 const { post: postPresent } = useBroadcastChannel<PresentEvent, PresentEvent>({ name: 'airi-chat-present' })
+const { data: stageNarrationEvent, post: postStageNarration } = useBroadcastChannel<StageNarrationChannelEvent, StageNarrationChannelEvent>({
+  name: STAGE_NARRATION_CHANNEL_NAME,
+})
 
 viewUpdateCleanups.push(live2dStore.onShouldUpdateView(async () => {
   showStage.value = false
@@ -120,7 +150,7 @@ const live2dLipSyncOptions: Live2DLipSyncOptions = { mouthUpdateIntervalMs: 50, 
 
 const { activeCard } = storeToRefs(useAiriCardStore())
 const speechStore = useSpeechStore()
-const { ssmlEnabled, activeSpeechProvider, activeSpeechModel, activeSpeechVoice, pitch } = storeToRefs(speechStore)
+const { ssmlEnabled, activeSpeechProvider, activeSpeechModel, activeSpeechVoice, activeSpeechVoiceId, pitch, rate } = storeToRefs(speechStore)
 const activeCardId = computed(() => activeCard.value?.name ?? 'default')
 const speechRuntimeStore = useSpeechRuntimeStore()
 
@@ -163,6 +193,11 @@ function playSpecialToken(special: string) {
 }
 const lipSyncNode = ref<AudioNode>()
 
+async function ensureSpeechPlaybackReady() {
+  setupAnalyser()
+  await setupLipSync()
+}
+
 async function playFunction(item: Parameters<Parameters<typeof createPlaybackManager<AudioBuffer>>[0]['play']>[0], signal: AbortSignal): Promise<void> {
   if (!audioContext || !item.audio)
     return
@@ -177,11 +212,17 @@ async function playFunction(item: Parameters<Parameters<typeof createPlaybackMan
     }
   }
 
+  await ensureSpeechPlaybackReady()
+  if (signal.aborted)
+    return
+
   const source = audioContext.createBufferSource()
   currentAudioSource.value = source
   source.buffer = item.audio
 
-  source.connect(audioContext.destination)
+  const mutedPreview = isStageNarrationOwner(item.ownerId) && isMutedStageNarration(item.intentId)
+  if (!mutedPreview)
+    source.connect(audioContext.destination)
   if (audioAnalyser.value)
     source.connect(audioAnalyser.value)
   if (lipSyncNode.value)
@@ -235,27 +276,207 @@ const playbackManager = createPlaybackManager<AudioBuffer>({
   ownerOverflowPolicy: 'steal-oldest',
 })
 
+// Buffering wrapper: collect scheduled TTS segments per intent and flush
+// into a single AudioBuffer when the intent ends. This produces gapless
+// utterances so lipsync (wlipsync) sees continuous audio.
+const intentAudioBuffers = new Map<string, Array<Parameters<Parameters<typeof createPlaybackManager<AudioBuffer>>[0]['play']>[0]>>()
+
+function createSimpleId(prefix = 'playback') {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+function concatAudioBuffers(context: AudioContext, buffers: AudioBuffer[]) {
+  if (buffers.length === 0)
+    return null
+
+  const sampleRate = buffers[0].sampleRate
+  const numChannels = buffers[0].numberOfChannels
+  let totalLength = 0
+  for (const b of buffers) {
+    if (b.sampleRate !== sampleRate || b.numberOfChannels !== numChannels)
+      return null
+    totalLength += b.length
+  }
+
+  const result = context.createBuffer(numChannels, totalLength, sampleRate)
+  for (let ch = 0; ch < numChannels; ch++) {
+    const out = result.getChannelData(ch)
+    let offset = 0
+    for (const b of buffers) {
+      out.set(b.getChannelData(ch), offset)
+      offset += b.length
+    }
+  }
+  return result
+}
+
+const bufferingPlayback = {
+  schedule(item: Parameters<Parameters<typeof createPlaybackManager<AudioBuffer>>[0]['play']>[0]) {
+    const arr = intentAudioBuffers.get(item.intentId) ?? []
+    arr.push(item)
+    intentAudioBuffers.set(item.intentId, arr)
+  },
+  stopAll(reason: string) {
+    intentAudioBuffers.clear()
+    playbackManager.stopAll(reason)
+  },
+  stopByIntent(intentId: string, reason: string) {
+    intentAudioBuffers.delete(intentId)
+    playbackManager.stopByIntent(intentId, reason)
+  },
+  stopByOwner(ownerId: string, reason: string) {
+    for (const [k, items] of intentAudioBuffers.entries()) {
+      if (items.some(i => i.ownerId === ownerId))
+        intentAudioBuffers.delete(k)
+    }
+    playbackManager.stopByOwner(ownerId, reason)
+  },
+  onStart(listener: any) { return playbackManager.onStart(listener) },
+  onEnd(listener: any) { return playbackManager.onEnd(listener) },
+  onInterrupt(listener: any) { return playbackManager.onInterrupt(listener) },
+  onReject(listener: any) { return playbackManager.onReject(listener) },
+}
+
+let currentChatIntent: ReturnType<typeof speechRuntimeStore.openIntent> | null = null
+
+const stageNarrationMuteIntents = new Map<string, boolean>()
+const stageNarrationPayloads = new Map<string, StageNarrationRequest>()
+const lastScenePreviewRequestId = ref<string>('')
+const lastDirectTtsRequestId = ref<string>('')
+
+function isMutedStageNarration(intentId: string) {
+  return stageNarrationMuteIntents.get(intentId) === true
+}
+
+function applyStageNarrationVisuals(payload: StageNarrationRequest) {
+  previewNarrationIntent.value = buildScenePreviewNarrationIntent(payload)
+
+  const emotionKey = (payload.emotion ?? '').trim().toLowerCase() as keyof typeof EMOTION_VRMExpressionName_value
+
+  if (stageModelRenderer.value === 'vrm') {
+    const expression = EMOTION_VRMExpressionName_value[emotionKey]
+    if (expression)
+      void vrmViewerRef.value?.setExpression(expression, payload.intensity ?? 0.72)
+    return
+  }
+
+  if (stageModelRenderer.value === 'live2d') {
+    const motion = EMOTION_EmotionMotionName_value[emotionKey]
+    if (motion)
+      currentMotion.value = { group: motion }
+  }
+}
+
+function emitStageNarrationFailure(intentId: string, reason: string) {
+  const payload = stageNarrationPayloads.get(intentId)
+  if (!payload)
+    return
+
+  try {
+    postStageNarration({
+      type: 'playback-failed',
+      ownerId: payload.ownerId,
+      reason,
+    })
+  }
+  catch {}
+
+  if (payload.ownerId === 'direct-tts') {
+    try {
+      postTtsActive({ type: 'tts-active', active: false })
+    }
+    catch {}
+  }
+}
+
+function runScenePreview(payload: ScenePreviewRequest | StageNarrationRequest) {
+  const stageNarrationPayload = createStageNarrationPayload(payload)
+
+  if (!stageNarrationPayload.text.trim())
+    return
+
+  playbackManager.stopAll(stageNarrationPayload.ownerId)
+  currentChatIntent?.cancel(stageNarrationPayload.ownerId)
+  currentChatIntent = null
+
+  assistantCaption.value = stageNarrationPayload.text.trim()
+  try {
+    postCaption({ type: 'caption-assistant', text: assistantCaption.value })
+  }
+  catch {}
+
+  const intent = speechRuntimeStore.openIntent({
+    ownerId: stageNarrationPayload.ownerId,
+    priority: 'high',
+    behavior: 'interrupt',
+  })
+  stageNarrationPayloads.set(intent.intentId, stageNarrationPayload)
+
+  if (stageNarrationPayload.ownerId === 'direct-tts') {
+    try {
+      postTtsActive({ type: 'tts-active', active: true })
+    }
+    catch {}
+  }
+
+  const shouldMute = stageNarrationPayload.muted ?? true
+  if (shouldMute)
+    stageNarrationMuteIntents.set(intent.intentId, true)
+
+  const segments = stageNarrationPayload.ownerId === 'direct-tts'
+    ? buildDirectTtsSegments(stageNarrationPayload)
+    : buildScenePreviewSegments(stageNarrationPayload)
+  for (const segment of segments) {
+    if (segment.type === 'literal') {
+      intent.writeLiteral(segment.value ?? '')
+    }
+    else if (segment.type === 'special') {
+      intent.writeSpecial(segment.value ?? '')
+    }
+    else if (segment.type === 'flush') {
+      intent.writeFlush()
+    }
+  }
+
+  intent.end()
+}
+
 const speechPipeline = createSpeechPipeline<AudioBuffer>({
   tts: async (request, signal) => {
     if (signal.aborted)
       return null
 
-    if (activeSpeechProvider.value === 'speech-noop')
-      return null
-
-    if (!activeSpeechProvider.value)
-      return null
-
-    const provider = await providersStore.getProviderInstance(activeSpeechProvider.value) as SpeechProviderWithExtraOptions<string, UnElevenLabsOptions>
-    if (!provider) {
-      console.error('Failed to initialize speech provider')
+    if (activeSpeechProvider.value === 'speech-noop') {
+      emitStageNarrationFailure(request.intentId, 'Speech provider is disabled.')
       return null
     }
 
-    if (!request.text && !request.special)
+    if (!activeSpeechProvider.value) {
+      emitStageNarrationFailure(request.intentId, 'No speech provider is configured.')
       return null
+    }
 
-    const providerConfig = providersStore.getProviderConfig(activeSpeechProvider.value)
+    const provider = await providersStore.getProviderInstance(activeSpeechProvider.value) as SpeechProviderWithExtraOptions<string, Record<string, unknown>>
+    if (!provider) {
+      console.error('Failed to initialize speech provider')
+      emitStageNarrationFailure(request.intentId, 'Failed to initialize the speech provider.')
+      return null
+    }
+
+    if (!request.text && !request.special) {
+      emitStageNarrationFailure(request.intentId, 'The speech request was empty.')
+      return null
+    }
+
+    const rawProviderConfig = providersStore.getProviderConfig(activeSpeechProvider.value)
+    const providerConfig = activeSpeechProvider.value === 'volcengine'
+      ? resolveVolcengineNarrationConfig({
+          playbackRate: rate.value,
+          providerConfig: rawProviderConfig,
+          special: request.special,
+          useSsml: ssmlEnabled.value,
+        })
+      : rawProviderConfig
 
     // For OpenAI Compatible providers, always use provider config for model and voice
     // since these are manually configured in provider settings
@@ -299,11 +520,20 @@ const speechPipeline = createSpeechPipeline<AudioBuffer>({
       }
     }
 
-    if (!model || !voice)
+    voice = resolveSpeechVoice({
+      activeSpeechVoice: voice,
+      activeSpeechVoiceId: activeSpeechVoiceId.value,
+      providerConfig,
+      providerId: activeSpeechProvider.value,
+    })
+
+    if (!model || !voice) {
+      emitStageNarrationFailure(request.intentId, 'No speech model or voice is selected.')
       return null
+    }
 
     const input = ssmlEnabled.value
-      ? speechStore.generateSSML(request.text, voice, { ...providerConfig, pitch: pitch.value })
+      ? speechStore.generateSSML(request.text, voice, { ...providerConfig, pitch: pitch.value, speed: rate.value })
       : request.text
 
     try {
@@ -313,20 +543,63 @@ const speechPipeline = createSpeechPipeline<AudioBuffer>({
         voice: voice.id,
       })
 
-      if (signal.aborted || !res || res.byteLength === 0)
+      if (signal.aborted || !res || res.byteLength === 0) {
+        if (!signal.aborted)
+          emitStageNarrationFailure(request.intentId, 'Speech provider returned no audio.')
         return null
+      }
 
       const audioBuffer = await audioContext.decodeAudioData(res)
       return audioBuffer
     }
-    catch {
+    catch (error) {
+      emitStageNarrationFailure(request.intentId, error instanceof Error ? error.message : 'Speech synthesis failed.')
       return null
     }
   },
-  playback: playbackManager,
+  playback: bufferingPlayback,
 })
 
 void speechRuntimeStore.registerHost(speechPipeline)
+
+// When an intent ends, concatenate buffered segments (if any) and schedule
+// a single, gapless AudioBuffer for playback. This improves perceived
+// continuity and ensures lipsync sees uninterrupted audio.
+speechPipeline.on('onIntentEnd', (intentId) => {
+  try {
+    const items = intentAudioBuffers.get(intentId as string)
+    if (!items || items.length === 0)
+      return
+
+    const buffers = items.map(i => i.audio).filter(Boolean) as AudioBuffer[]
+    const concatenated = concatAudioBuffers(audioContext, buffers)
+    if (!concatenated) {
+      // Fallback: schedule original items in order
+      for (const it of items) {
+        playbackManager.schedule(it)
+      }
+    }
+    else {
+      const first = items[0]
+      const combinedText = items.map(i => i.text ?? '').join(' ')
+      const combinedItem = {
+        id: createSimpleId('playback'),
+        streamId: first.streamId,
+        intentId: first.intentId,
+        ownerId: first.ownerId,
+        priority: first.priority,
+        text: combinedText,
+        special: first.special,
+        audio: concatenated,
+        createdAt: Date.now(),
+      }
+      playbackManager.schedule(combinedItem as any)
+    }
+  }
+  finally {
+    intentAudioBuffers.delete(intentId as string)
+  }
+})
 
 speechPipeline.on('onSpecial', (segment) => {
   if (segment.special)
@@ -337,27 +610,76 @@ playbackManager.onEnd(({ item }) => {
   if (item.special)
     playSpecialToken(item.special)
 
+  stageNarrationMuteIntents.delete(item.intentId)
+  stageNarrationPayloads.delete(item.intentId)
+  if (isStageNarrationOwner(item.ownerId))
+    previewNarrationIntent.value = undefined
+
   nowSpeaking.value = false
   mouthOpenSize.value = 0
+  try {
+    postTtsActive({ type: 'tts-active', active: false })
+  }
+  catch {}
+})
+
+playbackManager.onInterrupt(({ item }) => {
+  stageNarrationMuteIntents.delete(item.intentId)
+  stageNarrationPayloads.delete(item.intentId)
+  if (isStageNarrationOwner(item.ownerId)) {
+    const ownerId = item.ownerId as StageNarrationRequest['ownerId']
+    previewNarrationIntent.value = undefined
+    try {
+      postStageNarration({
+        type: 'playback-interrupted',
+        ownerId,
+      })
+    }
+    catch {}
+  }
+  try {
+    postTtsActive({ type: 'tts-active', active: false })
+  }
+  catch {}
 })
 
 playbackManager.onStart(({ item }) => {
+  const isPreviewPlayback = isStageNarrationOwner(item.ownerId)
   nowSpeaking.value = true
+  try {
+    postTtsActive({ type: 'tts-active', active: true })
+  }
+  catch {}
+  if (isPreviewPlayback) {
+    const payload = stageNarrationPayloads.get(item.intentId)
+    if (payload)
+      applyStageNarrationVisuals(payload)
+    const ownerId = item.ownerId as StageNarrationRequest['ownerId']
+    try {
+      postStageNarration({
+        type: 'playback-started',
+        ownerId,
+      })
+    }
+    catch {}
+  }
   // NOTICE: postCaption and postPresent may throw errors if the BroadcastChannel is closed
   // (e.g., when navigating away from the page). We wrap these in try-catch to prevent
   // breaking playback when the channel is unavailable.
-  assistantCaption.value += ` ${item.text}`
-  try {
-    postCaption({ type: 'caption-assistant', text: assistantCaption.value })
-  }
-  catch {
-    // BroadcastChannel may be closed - don't break playback
-  }
-  try {
-    postPresent({ type: 'assistant-append', text: item.text })
-  }
-  catch {
-    // BroadcastChannel may be closed - don't break playback
+  if (!isPreviewPlayback) {
+    assistantCaption.value += ` ${item.text}`
+    try {
+      postCaption({ type: 'caption-assistant', text: assistantCaption.value })
+    }
+    catch {
+      // BroadcastChannel may be closed - don't break playback
+    }
+    try {
+      postPresent({ type: 'assistant-append', text: item.text })
+    }
+    catch {
+      // BroadcastChannel may be closed - don't break playback
+    }
   }
 })
 
@@ -368,9 +690,12 @@ function startLipSyncLoop() {
   const tick = () => {
     if (!nowSpeaking.value || !live2dLipSync.value) {
       mouthOpenSize.value = 0
+      mouthFormValue.value = undefined
     }
     else {
-      mouthOpenSize.value = live2dLipSync.value.getMouthOpen()
+      const mouthPose = resolveLive2DMouthPose(live2dLipSync.value.getVowelWeights())
+      mouthOpenSize.value = mouthPose.mouthOpen
+      mouthFormValue.value = mouthPose.mouthForm
     }
     lipSyncLoopId.value = requestAnimationFrame(tick)
   }
@@ -385,6 +710,7 @@ function stopLipSyncLoop() {
   }
 
   mouthOpenSize.value = 0
+  mouthFormValue.value = undefined
 }
 
 function resetLive2dLipSync() {
@@ -442,8 +768,6 @@ function setupAnalyser() {
     audioAnalyser.value = audioContext.createAnalyser()
   }
 }
-
-let currentChatIntent: ReturnType<typeof speechRuntimeStore.openIntent> | null = null
 
 chatHookCleanups.push(onBeforeMessageComposed(async () => {
   playbackManager.stopAll('new-message')
@@ -507,6 +831,54 @@ chatHookCleanups.push(onAssistantResponseEnd(async (_message) => {
 
   // await db.value?.execute(`INSERT INTO memory_test (vec) VALUES (${JSON.stringify(res.embedding)});`)
 }))
+
+watch(() => previewRequest.value?.id, (requestId) => {
+  if (!requestId || requestId === lastScenePreviewRequestId.value)
+    return
+
+  const payload = previewRequest.value
+  if (!payload)
+    return
+
+  lastScenePreviewRequestId.value = requestId
+  runScenePreview(payload)
+}, { immediate: true })
+
+watch(() => directTtsRequest.value?.id, (requestId) => {
+  if (!requestId || requestId === lastDirectTtsRequestId.value)
+    return
+
+  const payload = directTtsRequest.value
+  if (!payload)
+    return
+
+  lastDirectTtsRequestId.value = requestId
+  runScenePreview(buildDirectTtsScenePreviewRequest(payload))
+}, { immediate: true })
+
+watch(stageNarrationEvent, (event) => {
+  if (!event)
+    return
+
+  if (event.type === 'direct-tts-request') {
+    const requestId = event.payload?.id
+    if (!requestId || requestId === lastDirectTtsRequestId.value)
+      return
+
+    lastDirectTtsRequestId.value = requestId
+    runScenePreview(buildDirectTtsScenePreviewRequest(event.payload))
+    return
+  }
+
+  if (event.type === 'scene-preview-request') {
+    const requestId = event.payload?.id
+    if (!requestId || requestId === lastScenePreviewRequestId.value)
+      return
+
+    lastScenePreviewRequestId.value = requestId
+    runScenePreview(event.payload)
+  }
+})
 
 // Resume audio context on first user interaction (browser requirement)
 let audioContextResumed = false
@@ -581,6 +953,7 @@ defineExpose({
         :model-id="stageModelSelected"
         :focus-at="focusAt"
         :mouth-open-size="mouthOpenSize"
+        :mouth-form-value="mouthFormValue"
         :paused="paused"
         :x-offset="xOffset"
         :y-offset="yOffset"
@@ -593,8 +966,8 @@ defineExpose({
         :live2d-force-auto-blink-enabled="live2dForceAutoBlinkEnabled"
         :live2d-shadow-enabled="live2dShadowEnabled"
         :live2d-max-fps="live2dMaxFps"
-        :webpage-narration-enabled="webpageNarrationEnabled"
-        :webpage-narration-intent="webpageNarrationIntent"
+        :webpage-narration-enabled="resolvedWebpageNarrationEnabled"
+        :webpage-narration-intent="resolvedWebpageNarrationIntent"
       />
       <ThreeScene
         v-if="stageModelRenderer === 'vrm' && showStage"

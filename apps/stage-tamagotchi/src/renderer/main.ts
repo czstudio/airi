@@ -14,6 +14,8 @@ import { routes } from 'vue-router/auto-routes'
 import App from './App.vue'
 
 import { i18n } from './modules/i18n'
+import { configureDefaultProviders } from './modules/provider-bootstrap'
+import { installSafeRendererConsole } from './modules/safe-console'
 
 import './modules/posthog'
 
@@ -39,6 +41,15 @@ import '@fontsource/m-plus-rounded-1c'
 import '@fontsource/sniglet'
 
 const pinia = createPinia()
+installSafeRendererConsole()
+
+// Auto-configure built-in providers on desktop startup from local env.
+try {
+  configureDefaultProviders(localStorage, import.meta.env)
+}
+catch (error) {
+  console.error('[AIRI Config] Failed to configure desktop default providers:', error)
+}
 
 const router = createRouter({
   history: createWebHashHistory(),
